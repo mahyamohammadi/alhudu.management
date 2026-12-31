@@ -5,22 +5,25 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AL HUDU Seller Management</title>
+
 <link rel="stylesheet" href="style.css">
+
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
 
 <style>
 .seller-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:18px 0}
-.seller-kpi{background:#fff;border:1px solid #eee8df;border-radius:15px;padding:18px;box-shadow:0 4px 12px #0000000a}
+.seller-kpi{background:#fff;border:1px solid #eee8df;border-radius:15px;padding:18px;box-shadow:0 4px 12px #0000000a;min-width:0}
 .seller-kpi span{display:block;color:#81786e;font-size:13px}
-.seller-kpi b{display:block;font-size:24px;margin-top:8px;color:#876633}
-.seller-layout{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.seller-kpi b{display:block;font-size:24px;margin-top:8px;color:#876633;overflow-wrap:anywhere}
+.seller-layout{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
 .seller-panel{background:#fff;border:1px solid #eee8df;border-radius:16px;padding:18px;margin:16px 0;box-shadow:0 4px 12px #0000000a}
 .seller-panel h2{margin-top:0}
 .seller-row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #eee8df}
 .seller-actions{display:flex;gap:7px;flex-wrap:wrap}
 .seller-actions button,.seller-btn{border:0;border-radius:8px;padding:9px 13px;cursor:pointer;background:#d4af37;color:#241d12}
-.seller-actions .secondary{background:#eee}
-.seller-actions .danger{background:#f5dddd;color:#7b2222}
+.seller-actions .secondary,.seller-btn.secondary{background:#eee;color:#443a2d}
+.seller-actions .danger,.seller-table .danger{background:#f5dddd;color:#7b2222}
 .seller-chart{height:300px;position:relative}
 .muted{color:#888;font-size:13px}
 .seller-table{width:100%;border-collapse:collapse;margin-top:12px}
@@ -34,8 +37,13 @@
 .commission-highlight b{color:#876633}
 .commission-buttons{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
 .commission-buttons button{border:0;border-radius:8px;padding:10px 14px;cursor:pointer;background:#d4af37;color:#241d12}
-.commission-buttons .secondary{background:#eee}
+.commission-buttons .secondary{background:#eee;color:#443a2d}
 .commission-rate{font-weight:bold;color:#876633}
+.pdf-actions{display:flex;gap:6px;flex-wrap:wrap;min-width:160px}
+.pdf-actions button{white-space:nowrap;border:1px solid #e9dcc3;border-radius:8px;padding:8px 10px;cursor:pointer;background:#faf6ed;color:#72542d}
+.pdf-actions .share-pdf{background:#d4af37;color:#241d12;border-color:#d4af37}
+button:disabled{opacity:.55;cursor:not-allowed}
+
 @media(max-width:600px){
 .seller-table{font-size:12px}
 .seller-chart{height:240px}
@@ -64,83 +72,120 @@
 <div class="main">
 
 <div class="brand-header">
-AL HUDU <span>Accounting & Management System</span>
+AL HUDU <span>Accounting &amp; Management System</span>
 </div>
 
 <h1>Seller Management</h1>
+
 <p class="muted">
 Independent seller performance tracking. These figures do not affect accounting sales, cash/card, profit or staff payments.
 </p>
 
 <div class="seller-grid">
+
 <div class="seller-kpi">
 <span>Total Seller Sales · Selected Month</span>
 <b id="kpiTotal">AED 0</b>
 </div>
+
 <div class="seller-kpi">
 <span>Active Sellers</span>
 <b id="kpiSellers">0</b>
 </div>
+
 <div class="seller-kpi">
 <span>Recorded Sales Days</span>
 <b id="kpiDays">0</b>
 </div>
+
 <div class="seller-kpi">
 <span>Top Seller</span>
 <b id="kpiTop">—</b>
 </div>
+
 </div>
 
 <div class="seller-layout">
 
 <section class="seller-panel">
 <h2>Manage Sellers</h2>
-<label>Seller Name</label>
+
+<label for="sellerName">Seller Name</label>
+
 <input id="sellerName" type="text" placeholder="Enter seller name">
-<button class="seller-btn" id="addSeller">Add Seller</button>
+
+<button class="seller-btn" id="addSeller">
+Add Seller
+</button>
+
 <div id="sellerList"></div>
 </section>
 
 <section class="seller-panel">
+
 <h2>Record Daily Sales</h2>
-<label>Seller</label>
+
+<label for="dailySeller">Seller</label>
 <select id="dailySeller">
 <option value="">Select seller</option>
 </select>
-<label>Date</label>
+
+<label for="dailySalesDate">Date</label>
 <input id="dailySalesDate" type="date">
-<label>Total Sales (AED)</label>
+
+<label for="dailySalesAmount">Total Sales (AED)</label>
 <input id="dailySalesAmount" type="number" min="0" step="0.01" placeholder="Enter total sales">
-<button class="seller-btn" id="saveDailySales">Save Daily Sales</button>
-<p class="muted">One total amount per seller per date. Saving again replaces that day's amount.</p>
+
+<button class="seller-btn" id="saveDailySales">
+Save Daily Sales
+</button>
+
+<p class="muted">
+One total amount per seller per date. Saving again replaces that day's amount.
+</p>
+
 </section>
 
 </div>
 
 <section class="seller-panel">
+
 <div class="seller-filters">
+
 <div>
-<label>Report Month</label>
+<label for="reportMonth">Report Month</label>
 <input id="reportMonth" type="month">
 </div>
+
 <div>
-<label>Seller Filter</label>
+<label for="historySeller">Seller Filter</label>
 <select id="historySeller">
 <option value="">All Sellers</option>
 </select>
 </div>
-<button class="seller-btn" id="printSellerReport">Print Sales Report</button>
+
+<button class="seller-btn secondary" id="printSellerReport">
+Download Sales PDF
+</button>
+
+<button class="seller-btn" id="shareSellerReport">
+Share Sales PDF
+</button>
+
 </div>
 
 <h2>Sales Trend</h2>
+
 <div class="seller-chart">
 <canvas id="sellerTrend"></canvas>
 </div>
 
 <h2>Seller Comparison</h2>
+
 <div class="seller-chart">
 <canvas id="sellerCompare"></canvas>
 </div>
+
 </section>
 
 <section class="seller-panel">
@@ -153,9 +198,8 @@ Independent seller performance tracking. These figures do not affect accounting 
 <div id="dailyHistory"></div>
 </section>
 
-<!-- COMMISSION SECTION -->
-
 <section class="seller-panel">
+
 <h2>Monthly Seller Commission</h2>
 
 <p class="muted">
@@ -163,9 +207,23 @@ Commission is calculated using the monthly total from the Accounting Sales secti
 </p>
 
 <div class="commission-buttons">
-<button id="refreshCommission">Calculate Commission</button>
-<button id="saveCommission">Save Monthly Report</button>
-<button class="secondary" id="printAllCommission">PDF · All Sellers</button>
+
+<button id="refreshCommission">
+Calculate Commission
+</button>
+
+<button id="saveCommission">
+Save Monthly Report
+</button>
+
+<button class="secondary" id="printAllCommission">
+Download PDF · All Sellers
+</button>
+
+<button id="shareAllCommission">
+Share PDF · All Sellers
+</button>
+
 </div>
 
 <div id="commissionStatus" class="commission-highlight">
@@ -177,6 +235,11 @@ Select a month to view commission.
 <div style="overflow-x:auto">
 <div id="commissionTable"></div>
 </div>
+
+<p class="muted" id="pdfStatus" role="status" aria-live="polite">
+Share PDF sends the actual PDF file on supported devices.
+If sharing is not supported, download the file and share it from Files.
+</p>
 
 </section>
 
