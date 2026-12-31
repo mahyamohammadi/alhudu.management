@@ -79,15 +79,8 @@ const admin = () => role === "admin";
 // ========================================
 
 function getCommissionRate(storeSales) {
-
-  if (storeSales >= 900000) {
-    return 0.45;
-  }
-
-  if (storeSales >= 600000) {
-    return 0.40;
-  }
-
+  if (storeSales >= 900000) return 0.45;
+  if (storeSales >= 600000) return 0.40;
   return 0.35;
 }
 
@@ -97,7 +90,6 @@ function getCommissionRate(storeSales) {
 // ========================================
 
 async function profile(user) {
-
   const s = await getDoc(doc(db,"user",user.uid));
 
   if (!s.exists()) {
@@ -119,15 +111,10 @@ async function profile(user) {
 // ========================================
 
 async function load() {
-
   const [a,b,c] = await Promise.all([
-
     getDocs(collection(db,"staffMembers")),
-
     getDocs(collection(db,"staffDailySales")),
-
     getDocs(collection(db,"sales"))
-
   ]);
 
   sellers = a.docs.map(x=>({
@@ -150,17 +137,15 @@ async function load() {
   }));
 
   await loadCommissionReport();
-
   render();
 }
 
 
 // ========================================
-// LOAD SAVED MONTHLY COMMISSION
+// LOAD SAVED COMMISSION
 // ========================================
 
 async function loadCommissionReport() {
-
   const month = $("reportMonth").value || monthNow();
 
   const snap = await getDoc(
@@ -178,11 +163,9 @@ async function loadCommissionReport() {
 // ========================================
 
 function renderSellers() {
-
   const list = $("sellerList");
 
   list.innerHTML = sellers.length
-
     ? sellers.map(s=>`
       <div class="seller-row">
         <div>
@@ -204,7 +187,6 @@ function renderSellers() {
         `:''}
       </div>
     `).join("")
-
     : '<p class="muted">No sellers added yet.</p>';
 
   const active = sellers.filter(s=>s.active!==false);
@@ -230,11 +212,9 @@ function renderSellers() {
 // ========================================
 
 function getSellerTotals(month) {
-
   const totals = new Map();
 
   sellers.forEach(s=>{
-
     totals.set(s.id,{
       id:s.id,
       name:s.name || "Unknown",
@@ -242,7 +222,6 @@ function getSellerTotals(month) {
       days:0,
       active:s.active!==false
     });
-
   });
 
   const monthRows = records.filter(r=>
@@ -250,11 +229,9 @@ function getSellerTotals(month) {
   );
 
   monthRows.forEach(r=>{
-
     const key = r.sellerId || r.sellerName || "unknown";
 
     if (!totals.has(key)) {
-
       totals.set(key,{
         id:key,
         name:r.sellerName || "Unknown",
@@ -262,14 +239,11 @@ function getSellerTotals(month) {
         days:0,
         active:false
       });
-
     }
 
     const t = totals.get(key);
-
     t.amount += num(r.amount);
     t.days++;
-
   });
 
   return {
@@ -280,59 +254,42 @@ function getSellerTotals(month) {
 
 
 // ========================================
-// ACCOUNTING SALES TOTAL
+// ACCOUNTING SALES
 // ========================================
 
 function getStoreMonthlySales(month) {
-
   return accountingSales
     .filter(s=>String(s.date||"").startsWith(month))
     .reduce((sum,s)=>{
-
-      // Use accounting total, with cash + card fallback
       const total = s.total !== undefined && s.total !== null
         ? num(s.total)
         : num(s.cash) + num(s.card);
 
       return sum + total;
-
     },0);
-
 }
 
 
 // ========================================
-// BUILD COMMISSION PREVIEW
+// BUILD COMMISSION
 // ========================================
 
 function buildCommission(month) {
-
   const storeTotal = getStoreMonthlySales(month);
-
   const rate = getCommissionRate(storeTotal);
-
   const {ranking} = getSellerTotals(month);
 
   return ranking.map(s=>({
-
     sellerId:s.id,
-
     sellerName:s.name,
-
     personalSales:s.amount,
-
     days:s.days,
-
     active:s.active,
-
     rate,
-
     commission:Number(
       (s.amount * rate / 100).toFixed(2)
     )
-
   }));
-
 }
 
 
@@ -341,7 +298,6 @@ function buildCommission(month) {
 // ========================================
 
 function renderCommission() {
-
   const month = $("reportMonth").value || monthNow();
 
   const storeTotal = commissionReport
@@ -357,23 +313,20 @@ function renderCommission() {
     : commissionPreview;
 
   $("commissionStatus").innerHTML = commissionReport
-
     ? `
       <b>Saved Monthly Report</b><br>
       Month: ${esc(month)}<br>
       Saved: ${esc(commissionReport.savedAt || "-")}<br>
-      This is a saved snapshot. It will not change automatically.
+      This is a saved snapshot.
     `
-
     : `
       <b>Preview · Not Saved</b><br>
       Month: ${esc(month)}<br>
-      Calculate and save to preserve this month's commission report.
+      Calculate and save to preserve this month's report.
     `;
 
   $("commissionSummary").innerHTML = `
     <div class="seller-grid">
-
       <div class="seller-kpi">
         <span>Accounting Store Sales</span>
         <b>${money(storeTotal)}</b>
@@ -388,12 +341,10 @@ function renderCommission() {
         <span>Total Seller Commission</span>
         <b>${money(rows.reduce((sum,s)=>sum+num(s.commission),0))}</b>
       </div>
-
     </div>
   `;
 
   $("commissionTable").innerHTML = rows.length
-
     ? `
       <table class="seller-table">
         <thead>
@@ -415,13 +366,9 @@ function renderCommission() {
                   ? '<br><small class="muted">Inactive</small>'
                   : ''}
               </td>
-
               <td>${money(s.personalSales)}</td>
-
               <td>${num(s.rate).toFixed(2)}%</td>
-
               <td><b>${money(s.commission)}</b></td>
-
               <td>
                 <button
                   onclick="window.printSellerCommission('${esc(s.sellerId)}')">
@@ -433,12 +380,10 @@ function renderCommission() {
         </tbody>
       </table>
     `
-
     : '<p class="muted">No seller records for this month.</p>';
 
   $("saveCommission").style.display =
     admin() ? "inline-block" : "none";
-
 }
 
 
@@ -447,16 +392,16 @@ function renderCommission() {
 // ========================================
 
 function render() {
-
   renderSellers();
 
   const month = $("reportMonth").value || monthNow();
-
   const filter = $("historySeller").value || "";
 
   const {monthRows,ranking} = getSellerTotals(month);
 
-  const total = monthRows.reduce((sum,r)=>sum+num(r.amount),0);
+  const total = monthRows.reduce(
+    (sum,r)=>sum+num(r.amount),0
+  );
 
   $("kpiTotal").textContent = money(total);
 
@@ -471,7 +416,6 @@ function render() {
       : "—";
 
   $("sellerRanking").innerHTML = ranking.length
-
     ? ranking.map((s,i)=>`
       <div class="seller-row">
         <span>
@@ -483,7 +427,6 @@ function render() {
         <b>${money(s.amount)}</b>
       </div>
     `).join("")
-
     : '<p>No sellers yet.</p>';
 
   const filtered = records.filter(r=>
@@ -492,7 +435,6 @@ function render() {
   );
 
   $("dailyHistory").innerHTML = filtered.length
-
     ? `
       <div style="overflow-x:auto">
         <table class="seller-table">
@@ -524,7 +466,6 @@ function render() {
         </table>
       </div>
     `
-
     : '<p class="muted">No daily records for this filter.</p>';
 
   // Trend chart
@@ -580,9 +521,7 @@ function render() {
   });
 
   commissionPreview = buildCommission(month);
-
   renderCommission();
-
 }
 
 
@@ -591,7 +530,6 @@ function render() {
 // ========================================
 
 $("addSeller").onclick = async()=>{
-
   if (!admin()) return alert("Admin access required.");
 
   const name = $("sellerName").value.trim();
@@ -606,7 +544,6 @@ $("addSeller").onclick = async()=>{
   }
 
   try {
-
     await addDoc(collection(db,"staffMembers"),{
       name,
       active:true,
@@ -614,15 +551,11 @@ $("addSeller").onclick = async()=>{
     });
 
     $("sellerName").value="";
-
     await load();
 
   } catch(e) {
-
     alert("Could not add seller: "+e.message);
-
   }
-
 };
 
 
@@ -631,21 +564,17 @@ $("addSeller").onclick = async()=>{
 // ========================================
 
 window.editSeller = async id=>{
-
   if (!admin()) return;
 
   const s = sellers.find(x=>x.id===id);
-
   if (!s) return;
 
   const name = prompt("Seller name:",s.name||"");
 
   if (name===null) return;
-
   if (!name.trim()) return alert("Name cannot be empty.");
 
   try {
-
     await updateDoc(doc(db,"staffMembers",id),{
       name:name.trim(),
       updatedAt:new Date().toISOString()
@@ -654,11 +583,8 @@ window.editSeller = async id=>{
     await load();
 
   } catch(e) {
-
     alert(e.message);
-
   }
-
 };
 
 
@@ -667,11 +593,9 @@ window.editSeller = async id=>{
 // ========================================
 
 window.toggleSeller = async id=>{
-
   if (!admin()) return;
 
   const s = sellers.find(x=>x.id===id);
-
   if (!s) return;
 
   const active = s.active===false;
@@ -681,7 +605,6 @@ window.toggleSeller = async id=>{
   )) return;
 
   try {
-
     await updateDoc(doc(db,"staffMembers",id),{
       active,
       updatedAt:new Date().toISOString()
@@ -690,11 +613,8 @@ window.toggleSeller = async id=>{
     await load();
 
   } catch(e) {
-
     alert(e.message);
-
   }
-
 };
 
 
@@ -703,15 +623,11 @@ window.toggleSeller = async id=>{
 // ========================================
 
 $("saveDailySales").onclick = async()=>{
-
   if (!admin()) return alert("Admin access required.");
 
   const id = $("dailySeller").value;
-
   const date = $("dailySalesDate").value;
-
   const raw = $("dailySalesAmount").value;
-
   const amount = Number(raw);
 
   const seller = sellers.find(s=>
@@ -729,7 +645,6 @@ $("saveDailySales").onclick = async()=>{
   }
 
   try {
-
     await setDoc(doc(db,"staffDailySales",`${id}_${date}`),{
       sellerId:id,
       sellerName:seller.name,
@@ -739,17 +654,13 @@ $("saveDailySales").onclick = async()=>{
     });
 
     $("dailySalesAmount").value="";
-
     await load();
 
     alert("Daily sales saved.");
 
   } catch(e) {
-
     alert("Could not save sales: "+e.message);
-
   }
-
 };
 
 
@@ -758,11 +669,9 @@ $("saveDailySales").onclick = async()=>{
 // ========================================
 
 window.editDaily = async id=>{
-
   if (!admin()) return;
 
   const r = records.find(x=>x.id===id);
-
   if (!r) return;
 
   const date = prompt("Sales date (YYYY-MM-DD):",r.date||"");
@@ -786,7 +695,6 @@ window.editDaily = async id=>{
   const newId = `${r.sellerId}_${date}`;
 
   try {
-
     if (newId!==id) {
       await deleteDoc(doc(db,"staffDailySales",id));
     }
@@ -803,11 +711,8 @@ window.editDaily = async id=>{
     await load();
 
   } catch(e) {
-
     alert("Could not edit record: "+e.message);
-
   }
-
 };
 
 
@@ -816,7 +721,6 @@ window.editDaily = async id=>{
 // ========================================
 
 window.deleteDaily = async id=>{
-
   if (!admin()) return;
 
   const r = records.find(x=>x.id===id);
@@ -827,17 +731,12 @@ window.deleteDaily = async id=>{
   ) return;
 
   try {
-
     await deleteDoc(doc(db,"staffDailySales",id));
-
     await load();
 
   } catch(e) {
-
     alert(e.message);
-
   }
-
 };
 
 
@@ -846,15 +745,11 @@ window.deleteDaily = async id=>{
 // ========================================
 
 $("saveCommission").onclick = async()=>{
-
   if (!admin()) return alert("Admin access required.");
 
   const month = $("reportMonth").value || monthNow();
-
   const rows = buildCommission(month);
-
   const storeTotal = getStoreMonthlySales(month);
-
   const rate = getCommissionRate(storeTotal);
 
   const existing = await getDoc(
@@ -862,21 +757,16 @@ $("saveCommission").onclick = async()=>{
   );
 
   if (existing.exists()) {
-
     if (!confirm(
-      `A commission report for ${month} already exists. Update the saved snapshot with current sales data?`
+      `A commission report for ${month} already exists. Update it with current sales data?`
     )) return;
-
   } else {
-
     if (!confirm(
-      `Save commission report for ${month}? This will preserve the current figures as a monthly snapshot.`
+      `Save commission report for ${month}?`
     )) return;
-
   }
 
   try {
-
     const now = new Date().toISOString();
 
     await setDoc(
@@ -901,43 +791,190 @@ $("saveCommission").onclick = async()=>{
     };
 
     render();
-
     alert("Monthly commission report saved successfully.");
 
   } catch(e) {
-
     alert("Could not save commission report: "+e.message);
-
   }
-
 };
 
 
 // ========================================
-// REFRESH PREVIEW
+// REFRESH LIVE PREVIEW
 // ========================================
 
-$("refreshCommission").onclick = async()=>{
-
+$("refreshCommission").onclick = ()=>{
   const month = $("reportMonth").value || monthNow();
 
+  commissionReport = null;
   commissionPreview = buildCommission(month);
 
-  commissionReport = null;
-
-  await loadCommissionReport();
-
   render();
-
 };
 
 
 // ========================================
-// PRINT / PDF GENERATOR
+// PDF HELPERS
+// ========================================
+
+function getDisplayedCommissionRows() {
+  return commissionReport
+    ? commissionReport.sellers || []
+    : commissionPreview;
+}
+
+
+function getSellerDailyRows(sellerId,sellerName,month) {
+  return records
+    .filter(r=>{
+      const sameSeller =
+        r.sellerId === sellerId ||
+        (!r.sellerId && r.sellerName === sellerName);
+
+      return sameSeller &&
+        String(r.date||"").startsWith(month);
+    })
+    .sort((a,b)=>
+      String(a.date||"").localeCompare(String(b.date||""))
+    );
+}
+
+
+// ========================================
+// PDF DAILY SALES CHART
+// ========================================
+
+function makeDailyChart(rows,title) {
+  const data = [...rows].sort((a,b)=>
+    String(a.date).localeCompare(String(b.date))
+  );
+
+  if (!data.length) {
+    return `<p class="muted">No daily sales data available.</p>`;
+  }
+
+  const width = 900;
+  const height = 320;
+  const left = 75;
+  const right = 30;
+  const top = 35;
+  const bottom = 65;
+
+  const max = Math.max(...data.map(x=>num(x.amount)),1);
+  const plotWidth = width-left-right;
+  const plotHeight = height-top-bottom;
+
+  const points = data.map((r,i)=>{
+    const x = data.length===1
+      ? left+plotWidth/2
+      : left+(i/(data.length-1))*plotWidth;
+
+    const y = top+plotHeight-
+      (num(r.amount)/max)*plotHeight;
+
+    return {x,y,r};
+  });
+
+  const polyline = points
+    .map(p=>`${p.x},${p.y}`)
+    .join(" ");
+
+  const circles = points.map(p=>`
+    <circle cx="${p.x}" cy="${p.y}" r="5" fill="#a77d3d"/>
+    <title>${esc(p.r.date)}: ${money(p.r.amount)}</title>
+  `).join("");
+
+  const labels = points.map(p=>`
+    <text x="${p.x}" y="${height-25}"
+      text-anchor="middle" font-size="12" fill="#75664f">
+      ${esc(String(p.r.date).slice(8))}
+    </text>
+  `).join("");
+
+  const grid = [0,1,2,3,4].map(i=>{
+    const y = top+(plotHeight/4)*i;
+
+    return `
+      <line x1="${left}" y1="${y}"
+        x2="${width-right}" y2="${y}"
+        stroke="#eee5d7"/>
+
+      <text x="${left-10}" y="${y+4}"
+        text-anchor="end" font-size="12" fill="#88775e">
+        ${Math.round(max*(4-i)/4).toLocaleString()}
+      </text>
+    `;
+  }).join("");
+
+  return `
+    <div class="chart-box">
+      <h3>${esc(title)}</h3>
+      <svg viewBox="0 0 ${width} ${height}"
+        width="100%" xmlns="http://www.w3.org/2000/svg">
+        ${grid}
+        <polyline points="${polyline}"
+          fill="none"
+          stroke="#a77d3d"
+          stroke-width="4"
+          stroke-linecap="round"
+          stroke-linejoin="round"/>
+        ${circles}
+        ${labels}
+      </svg>
+    </div>
+  `;
+}
+
+
+// ========================================
+// PDF DAILY SALES TABLE
+// ========================================
+
+function dailySalesTable(rows) {
+  if (!rows.length) {
+    return `<p class="muted">No daily sales recorded.</p>`;
+  }
+
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Day</th>
+          <th>Sales Amount</th>
+        </tr>
+      </thead>
+
+      <tbody>
+        ${rows.map(r=>`
+          <tr>
+            <td>${esc(r.date)}</td>
+            <td>${new Date(r.date+"T12:00:00").toLocaleDateString(
+              "en-US",{weekday:"long"}
+            )}</td>
+            <td class="amount">${money(r.amount)}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+
+      <tfoot>
+        <tr>
+          <th colspan="2">Total Daily Sales</th>
+          <th class="amount">
+            ${money(rows.reduce((sum,r)=>sum+num(r.amount),0))}
+          </th>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+}
+
+
+// ========================================
+// PRINT DOCUMENT
 // ========================================
 
 function printDocument(title,content) {
-
   const w = window.open("","_blank");
 
   if (!w) {
@@ -955,67 +992,157 @@ function printDocument(title,content) {
       <title>${esc(title)}</title>
 
       <style>
+        *{box-sizing:border-box}
+
         body{
           font-family:Arial,sans-serif;
           padding:35px;
           color:#443a2d;
+          background:#fff;
         }
+
         .header{
           text-align:center;
           border-bottom:2px solid #c4a16a;
           padding-bottom:18px;
           margin-bottom:25px;
         }
+
         .header h1{
           color:#876633;
-          letter-spacing:3px;
+          letter-spacing:5px;
+          font-size:30px;
         }
+
         .header p{
-          color:#888;
+          color:#998b77;
+          letter-spacing:1px;
         }
+
+        h2,h3{color:#876633}
+
         .summary{
           background:#faf6ed;
           border:1px solid #e9dcc3;
-          padding:15px;
+          padding:18px;
           border-radius:10px;
-          margin-bottom:20px;
-          line-height:2;
+          margin-bottom:25px;
         }
+
+        .summary-grid{
+          display:grid;
+          grid-template-columns:repeat(2,1fr);
+          gap:12px;
+        }
+
+        .summary-item{
+          border-bottom:1px solid #e9dcc3;
+          padding:8px;
+        }
+
+        .summary-item span{
+          display:block;
+          font-size:12px;
+          color:#998b77;
+        }
+
+        .summary-item b{
+          font-size:17px;
+          color:#72542d;
+        }
+
+        .final-commission{
+          margin:25px 0;
+          padding:20px;
+          text-align:center;
+          background:#faf6ed;
+          border:1px solid #d8c39f;
+          border-radius:10px;
+          color:#876633;
+          font-size:23px;
+          font-weight:bold;
+        }
+
         table{
           width:100%;
           border-collapse:collapse;
-          margin-top:20px;
+          margin-top:18px;
+          font-size:13px;
         }
+
         th,td{
-          padding:12px;
+          padding:11px 9px;
           border-bottom:1px solid #e9dcc3;
           text-align:left;
         }
+
         th{
           background:#faf6ed;
           color:#876633;
         }
+
+        tfoot th{background:#f4ecdd}
+
         .amount{
           color:#876633;
           font-weight:bold;
         }
+
+        .chart-box{
+          border:1px solid #eee5d7;
+          border-radius:10px;
+          padding:15px;
+          margin:25px 0;
+          page-break-inside:avoid;
+          break-inside:avoid;
+        }
+
+        .chart-box svg{
+          display:block;
+          width:100%;
+          height:auto;
+        }
+
+        .section-title{
+          border-bottom:1px solid #e9dcc3;
+          padding-bottom:10px;
+          margin-top:30px;
+        }
+
+        .muted{color:#999}
+
         .footer{
           margin-top:45px;
+          padding-top:15px;
+          border-top:1px solid #eee5d7;
           text-align:center;
           color:#999;
-          font-size:12px;
+          font-size:11px;
         }
+
+        .seller-page{
+          page-break-before:always;
+          break-before:page;
+        }
+
+        @page{
+          size:A4;
+          margin:14mm;
+        }
+
         @media print{
-          body{padding:15px}
+          body{padding:0}
+          .chart-box,table,.summary{
+            break-inside:avoid;
+          }
         }
       </style>
     </head>
 
     <body>
-
       <div class="header">
         <h1>AL HUDU</h1>
-        <p>Seller Commission Report</p>
+        <p>SELLER PERFORMANCE & COMMISSION REPORT</p>
       </div>
 
       ${content}
@@ -1030,29 +1157,14 @@ function printDocument(title,content) {
         window.onload=function(){
           setTimeout(function(){
             window.print();
-          },500);
+          },700);
         };
       <\/script>
-
     </body>
     </html>
   `);
 
   w.document.close();
-
-}
-
-
-// ========================================
-// GET CURRENT DISPLAYED COMMISSION ROWS
-// ========================================
-
-function getDisplayedCommissionRows() {
-
-  return commissionReport
-    ? commissionReport.sellers || []
-    : commissionPreview;
-
 }
 
 
@@ -1061,40 +1173,85 @@ function getDisplayedCommissionRows() {
 // ========================================
 
 window.printSellerCommission = id=>{
-
   const month = $("reportMonth").value || monthNow();
-
   const rows = getDisplayedCommissionRows();
 
   const s = rows.find(x=>x.sellerId===id);
 
-  if (!s) return alert("Seller report not found.");
+  if (!s) {
+    return alert("Seller report not found.");
+  }
 
   const storeTotal = commissionReport
     ? num(commissionReport.storeTotal)
     : getStoreMonthlySales(month);
 
+  const dailyRows = getSellerDailyRows(
+    s.sellerId,
+    s.sellerName,
+    month
+  );
+
+  const dailyTotal = dailyRows.reduce(
+    (sum,r)=>sum+num(r.amount),0
+  );
+
   const content = `
     <h2>${esc(s.sellerName)}</h2>
 
     <div class="summary">
-      <b>Report Month:</b> ${esc(month)}<br>
-      <b>Store Monthly Sales:</b> ${money(storeTotal)}<br>
-      <b>Commission Rate:</b> ${num(s.rate).toFixed(2)}%<br>
-      <b>Personal Sales:</b> ${money(s.personalSales)}<br>
-      <b>Recorded Sales Days:</b> ${num(s.days)}
+      <div class="summary-grid">
+
+        <div class="summary-item">
+          <span>Report Month</span>
+          <b>${esc(month)}</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Store Monthly Sales</span>
+          <b>${money(storeTotal)}</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Personal Sales</span>
+          <b>${money(s.personalSales)}</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Commission Rate</span>
+          <b>${num(s.rate).toFixed(2)}%</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Recorded Sales Days</span>
+          <b>${dailyRows.length}</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Daily Sales Total</span>
+          <b>${money(dailyTotal)}</b>
+        </div>
+
+      </div>
     </div>
 
-    <h2 class="amount">
-      Final Commission: ${money(s.commission)}
-    </h2>
+    <div class="final-commission">
+      FINAL COMMISSION: ${money(s.commission)}
+    </div>
+
+    <h3 class="section-title">DAILY SALES PERFORMANCE</h3>
+
+    ${makeDailyChart(dailyRows,"Daily Sales Chart")}
+
+    <h3 class="section-title">DAILY SALES DETAILS</h3>
+
+    ${dailySalesTable(dailyRows)}
   `;
 
   printDocument(
-    `AL HUDU Commission ${s.sellerName} ${month}`,
+    `AL HUDU ${s.sellerName} ${month}`,
     content
   );
-
 };
 
 
@@ -1103,9 +1260,7 @@ window.printSellerCommission = id=>{
 // ========================================
 
 $("printAllCommission").onclick = ()=>{
-
   const month = $("reportMonth").value || monthNow();
-
   const rows = getDisplayedCommissionRows();
 
   if (!rows.length) {
@@ -1121,18 +1276,37 @@ $("printAllCommission").onclick = ()=>{
     : getCommissionRate(storeTotal);
 
   const grandTotal = rows.reduce(
-    (sum,s)=>sum+num(s.commission),
-    0
+    (sum,s)=>sum+num(s.commission),0
   );
 
-  const content = `
-
+  const overview = `
     <div class="summary">
-      <b>Month:</b> ${esc(month)}<br>
-      <b>Store Monthly Sales:</b> ${money(storeTotal)}<br>
-      <b>Commission Rate:</b> ${rate.toFixed(2)}%<br>
-      <b>Total Commission:</b> ${money(grandTotal)}
+      <div class="summary-grid">
+
+        <div class="summary-item">
+          <span>Report Month</span>
+          <b>${esc(month)}</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Store Sales</span>
+          <b>${money(storeTotal)}</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Commission Rate</span>
+          <b>${rate.toFixed(2)}%</b>
+        </div>
+
+        <div class="summary-item">
+          <span>Total Seller Commission</span>
+          <b>${money(grandTotal)}</b>
+        </div>
+
+      </div>
     </div>
+
+    <h3>SELLER COMMISSION SUMMARY</h3>
 
     <table>
       <thead>
@@ -1157,11 +1331,58 @@ $("printAllCommission").onclick = ()=>{
     </table>
   `;
 
-  printDocument(
-    `AL HUDU All Seller Commissions ${month}`,
-    content
-  );
+  const individualPages = rows.map(s=>{
+    const dailyRows = getSellerDailyRows(
+      s.sellerId,
+      s.sellerName,
+      month
+    );
 
+    return `
+      <div class="seller-page">
+
+        <h2>${esc(s.sellerName)}</h2>
+
+        <div class="summary">
+          <div class="summary-grid">
+
+            <div class="summary-item">
+              <span>Personal Sales</span>
+              <b>${money(s.personalSales)}</b>
+            </div>
+
+            <div class="summary-item">
+              <span>Commission Rate</span>
+              <b>${num(s.rate).toFixed(2)}%</b>
+            </div>
+
+            <div class="summary-item">
+              <span>Recorded Days</span>
+              <b>${dailyRows.length}</b>
+            </div>
+
+            <div class="summary-item">
+              <span>Commission</span>
+              <b>${money(s.commission)}</b>
+            </div>
+
+          </div>
+        </div>
+
+        ${makeDailyChart(dailyRows,"Daily Sales Chart")}
+
+        <h3 class="section-title">DAILY SALES DETAILS</h3>
+
+        ${dailySalesTable(dailyRows)}
+
+      </div>
+    `;
+  }).join("");
+
+  printDocument(
+    `AL HUDU All Seller Reports ${month}`,
+    overview + individualPages
+  );
 };
 
 
@@ -1170,11 +1391,8 @@ $("printAllCommission").onclick = ()=>{
 // ========================================
 
 $("reportMonth").onchange = async()=>{
-
   await loadCommissionReport();
-
   render();
-
 };
 
 $("historySeller").onchange = render;
@@ -1192,7 +1410,6 @@ $("printSellerReport").onclick = ()=>window.print();
 // ========================================
 
 function applyViewerMode() {
-
   if (admin()) return;
 
   [
@@ -1210,7 +1427,6 @@ function applyViewerMode() {
   ].forEach(id=>{
     $(id).style.display="none";
   });
-
 }
 
 
@@ -1219,41 +1435,20 @@ function applyViewerMode() {
 // ========================================
 
 $("reportMonth").value = monthNow();
-
 $("dailySalesDate").value = today();
 
-$("refreshCommission").onclick = async()=>{
-
-  await loadCommissionReport();
-
-  commissionPreview = buildCommission(
-    $("reportMonth").value || monthNow()
-  );
-
-  render();
-
-};
-
-
 onAuthStateChanged(auth,async user=>{
-
   if (!user) {
     location.replace("login.html");
     return;
   }
 
   try {
-
     await profile(user);
-
     applyViewerMode();
-
     await load();
 
   } catch(e) {
-
     alert("Seller Management access error: "+e.message);
-
   }
-
 });
