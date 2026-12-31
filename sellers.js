@@ -1,4 +1,3 @@
-
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 
 import {
@@ -15,7 +14,8 @@ import {
   addDoc,
   setDoc,
   updateDoc,
-  deleteDoc
+  deleteDoc,
+  writeBatch
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -35,21 +35,34 @@ let role = "";
 let sellers = [];
 let records = [];
 let accountingSales = [];
-
 let trendChart = null;
 let compareChart = null;
-
 let commissionReport = null;
 let commissionPreview = [];
+let loaded = false;
+let monthPending = false;
+let monthRequest = 0;
+let exportBusy = false;
 
 const $ = id => document.getElementById(id);
 
 const today = () => {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Dubai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(d).map(x => [x.type, x.value])
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
 };
 
-const monthNow = () => today().slice(0,7);
+const monthNow = () => today().slice(0, 7);
+
+const selectedMonth = () =>
+  $("reportMonth").value || monthNow();
 
 const num = v => {
   const n = Number(v);
@@ -57,26 +70,32 @@ const num = v => {
 };
 
 const money = v =>
-  "AED " + num(v).toLocaleString(undefined,{
-    minimumFractionDigits:2,
-    maximumFractionDigits:2
+  "AED " + num(v).toLocaleString("en-AE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
   });
 
 const esc = v =>
-  String(v ?? "").replace(/[&<>"']/g,c=>({
-    "&":"&amp;",
-    "<":"&lt;",
-    ">":"&gt;",
-    '"':"&quot;",
-    "'":"&#39;"
+  String(v ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
   }[c]));
 
 const admin = () => role === "admin";
 
+const sum = (rows, key) =>
+  rows.reduce((a, r) => a + num(r[key]), 0);
 
-// ========================================
+const validDate = d =>
+  /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+  Number.isFinite(Date.parse(d + "T12:00:00Z")) &&
+  new Date(d + "T12:00:00Z").toISOString().slice(0, 10) === d;
+
+
 // COMMISSION RULES
-// ========================================
 
 function getCommissionRate(storeSales) {
   if (storeSales >= 900000) return 0.45;
@@ -85,12 +104,10 @@ function getCommissionRate(storeSales) {
 }
 
 
-// ========================================
 // USER PROFILE
-// ========================================
 
 async function profile(user) {
-  const s = await getDoc(doc(db,"user",user.uid));
+  const s = await getDoc(doc(db, "user", user.uid));
 
   if (!s.exists()) {
     throw Error("User profile not found");
@@ -98,207 +115,233 @@ async function profile(user) {
 
   role = String(s.data().role || "").toLowerCase();
 
-  if (!["admin","viewer"].includes(role)) {
-    throw Error("This account has no access to Seller Management");
+  if (!["admin", "viewer"].includes(role)) {
+    throw Error("Access denied");
   }
 
-  sessionStorage.setItem("alhuduRole",role);
+  sessionStorage.setItem("alhuduRole", role);
 }
 
 
-// ========================================
 // LOAD DATA
-// ========================================
 
 async function load() {
-  const [a,b,c] = await Promise.all([
-    getDocs(collection(db,"staffMembers")),
-    getDocs(collection(db,"staffDailySales")),
-    getDocs(collection(db,"sales"))
+  const [a, b, c] = await Promise.all([
+    getDocs(collection(db, "staffMembers")),
+    getDocs(collection(db, "staffDailySales")),
+    getDocs(collection(db, "sales"))
   ]);
 
-  sellers = a.docs.map(x=>({
-    id:x.id,
-    ...x.data()
-  })).sort((x,y)=>
-    String(x.name||"").localeCompare(String(y.name||""))
+  sellers = a.docs.map(x => ({
+    ...x.data(),
+    id: x.id
+  })).sort((x, y) =>
+    String(x.name || "").localeCompare(String(y.name || ""))
   );
 
-  records = b.docs.map(x=>({
-    id:x.id,
-    ...x.data()
-  })).sort((x,y)=>
-    String(y.date||"").localeCompare(String(x.date||""))
+  records = b.docs.map(x => ({
+    ...x.data(),
+    id: x.id
+  })).sort((x, y) =>
+    String(y.date || "").localeCompare(String(x.date || ""))
   );
 
-  accountingSales = c.docs.map(x=>({
-    id:x.id,
-    ...x.data()
+  accountingSales = c.docs.map(x => ({
+    ...x.data(),
+    id: x.id
   }));
 
   await loadCommissionReport();
+
+  loaded = true;
   render();
 }
 
 
-// ========================================
-// LOAD SAVED COMMISSION
-// ========================================
-
 async function loadCommissionReport() {
-  const month = $("reportMonth").value || monthNow();
+  const month = selectedMonth();
+  const request = ++monthRequest;
 
-  const snap = await getDoc(
-    doc(db,"sellerCommissionReports",month)
-  );
+  monthPending = true;
+  commissionReport = null;
 
-  commissionReport = snap.exists()
-    ? snap.data()
-    : null;
+  try {
+    const snap = await getDoc(
+      doc(db, "sellerCommissionReports", month)
+    );
+
+    if (
+      request === monthRequest &&
+      selectedMonth() === month
+    ) {
+      commissionReport = snap.exists()
+        ? snap.data()
+        : null;
+    }
+  } finally {
+    if (request === monthRequest) {
+      monthPending = false;
+    }
+  }
 }
 
 
-// ========================================
 // SELLER LIST
-// ========================================
 
 function renderSellers() {
-  const list = $("sellerList");
+  const daily = $("dailySeller").value;
+  const history = $("historySeller").value;
 
-  list.innerHTML = sellers.length
-    ? sellers.map(s=>`
+  $("sellerList").innerHTML = sellers.length
+    ? sellers.map(s => `
       <div class="seller-row">
+
         <div>
           <b>${esc(s.name)}</b>
-          ${s.active===false
+          ${s.active === false
             ? '<span class="muted">(Inactive)</span>'
             : ''}
         </div>
 
-        ${admin()?`
+        ${admin() ? `
           <div class="seller-actions">
-            <button onclick="window.editSeller('${esc(s.id)}')">Edit</button>
+            <button data-action="edit-seller"
+              data-id="${esc(s.id)}">
+              Edit
+            </button>
 
             <button class="secondary"
-              onclick="window.toggleSeller('${esc(s.id)}')">
-              ${s.active===false?'Activate':'Deactivate'}
+              data-action="toggle-seller"
+              data-id="${esc(s.id)}">
+              ${s.active === false ? "Activate" : "Deactivate"}
             </button>
           </div>
-        `:''}
+        ` : ""}
+
       </div>
     `).join("")
     : '<p class="muted">No sellers added yet.</p>';
 
-  const active = sellers.filter(s=>s.active!==false);
+  const active = sellers.filter(s => s.active !== false);
 
   $("dailySeller").innerHTML =
     '<option value="">Select seller</option>' +
-    active.map(s=>`
-      <option value="${esc(s.id)}">${esc(s.name)}</option>
+    active.map(s => `
+      <option value="${esc(s.id)}">
+        ${esc(s.name)}
+      </option>
     `).join("");
 
   $("historySeller").innerHTML =
     '<option value="">All Sellers</option>' +
-    sellers.map(s=>`
+    sellers.map(s => `
       <option value="${esc(s.id)}">
-        ${esc(s.name)}${s.active===false?' (Inactive)':''}
+        ${esc(s.name)}
+        ${s.active === false ? "(Inactive)" : ""}
       </option>
     `).join("");
+
+  if (active.some(s => s.id === daily)) {
+    $("dailySeller").value = daily;
+  }
+
+  if (sellers.some(s => s.id === history)) {
+    $("historySeller").value = history;
+  }
 }
 
 
-// ========================================
-// MONTHLY SELLER TOTALS
-// ========================================
+// MONTHLY TOTALS
 
 function getSellerTotals(month) {
   const totals = new Map();
 
-  sellers.forEach(s=>{
-    totals.set(s.id,{
-      id:s.id,
-      name:s.name || "Unknown",
-      amount:0,
-      days:0,
-      active:s.active!==false
+  sellers.forEach(s => {
+    totals.set(s.id, {
+      id: s.id,
+      name: s.name || "Unknown",
+      amount: 0,
+      days: 0,
+      active: s.active !== false
     });
   });
 
-  const monthRows = records.filter(r=>
-    String(r.date||"").startsWith(month)
+  const monthRows = records.filter(r =>
+    String(r.date || "").startsWith(month)
   );
 
-  monthRows.forEach(r=>{
+  monthRows.forEach(r => {
     const key = r.sellerId || r.sellerName || "unknown";
 
     if (!totals.has(key)) {
-      totals.set(key,{
-        id:key,
-        name:r.sellerName || "Unknown",
-        amount:0,
-        days:0,
-        active:false
+      totals.set(key, {
+        id: key,
+        name: r.sellerName || "Unknown",
+        amount: 0,
+        days: 0,
+        active: false
       });
     }
 
     const t = totals.get(key);
+
     t.amount += num(r.amount);
     t.days++;
   });
 
   return {
     monthRows,
-    ranking:[...totals.values()].sort((a,b)=>b.amount-a.amount)
+    ranking: [...totals.values()].sort(
+      (a, b) => b.amount - a.amount
+    )
   };
 }
 
 
-// ========================================
-// ACCOUNTING SALES
-// ========================================
-
 function getStoreMonthlySales(month) {
   return accountingSales
-    .filter(s=>String(s.date||"").startsWith(month))
-    .reduce((sum,s)=>{
-      const total = s.total !== undefined && s.total !== null
-        ? num(s.total)
-        : num(s.cash) + num(s.card);
+    .filter(s => String(s.date || "").startsWith(month))
+    .reduce((total, s) => {
+      const amount =
+        s.total !== undefined && s.total !== null
+          ? num(s.total)
+          : num(s.cash) + num(s.card);
 
-      return sum + total;
-    },0);
+      return total + amount;
+    }, 0);
 }
 
 
-// ========================================
-// BUILD COMMISSION
-// ========================================
-
 function buildCommission(month) {
-  const storeTotal = getStoreMonthlySales(month);
-  const rate = getCommissionRate(storeTotal);
-  const {ranking} = getSellerTotals(month);
+  const rate = getCommissionRate(
+    getStoreMonthlySales(month)
+  );
 
-  return ranking.map(s=>({
-    sellerId:s.id,
-    sellerName:s.name,
-    personalSales:s.amount,
-    days:s.days,
-    active:s.active,
+  const { ranking } = getSellerTotals(month);
+
+  return ranking.map(s => ({
+    sellerId: s.id,
+    sellerName: s.name,
+    personalSales: s.amount,
+    days: s.days,
+    active: s.active,
     rate,
-    commission:Number(
+    commission: Number(
       (s.amount * rate / 100).toFixed(2)
     )
   }));
 }
 
 
-// ========================================
-// RENDER COMMISSION
-// ========================================
+function getDisplayedCommissionRows() {
+  return commissionReport
+    ? commissionReport.sellers || []
+    : commissionPreview;
+}
+
 
 function renderCommission() {
-  const month = $("reportMonth").value || monthNow();
+  const month = selectedMonth();
 
   const storeTotal = commissionReport
     ? num(commissionReport.storeTotal)
@@ -308,25 +351,23 @@ function renderCommission() {
     ? num(commissionReport.rate)
     : getCommissionRate(storeTotal);
 
-  const rows = commissionReport
-    ? commissionReport.sellers || []
-    : commissionPreview;
+  const rows = getDisplayedCommissionRows();
 
   $("commissionStatus").innerHTML = commissionReport
     ? `
       <b>Saved Monthly Report</b><br>
       Month: ${esc(month)}<br>
-      Saved: ${esc(commissionReport.savedAt || "-")}<br>
-      This is a saved snapshot.
+      Saved: ${esc(commissionReport.savedAt || "-")}
     `
     : `
       <b>Preview · Not Saved</b><br>
       Month: ${esc(month)}<br>
-      Calculate and save to preserve this month's report.
+      Calculate and save the monthly report.
     `;
 
   $("commissionSummary").innerHTML = `
     <div class="seller-grid">
+
       <div class="seller-kpi">
         <span>Accounting Store Sales</span>
         <b>${money(storeTotal)}</b>
@@ -334,13 +375,16 @@ function renderCommission() {
 
       <div class="seller-kpi">
         <span>Commission Rate</span>
-        <b class="commission-rate">${rate.toFixed(2)}%</b>
+        <b class="commission-rate">
+          ${rate.toFixed(2)}%
+        </b>
       </div>
 
       <div class="seller-kpi">
         <span>Total Seller Commission</span>
-        <b>${money(rows.reduce((sum,s)=>sum+num(s.commission),0))}</b>
+        <b>${money(sum(rows, "commission"))}</b>
       </div>
+
     </div>
   `;
 
@@ -358,55 +402,63 @@ function renderCommission() {
         </thead>
 
         <tbody>
-          ${rows.map(s=>`
+          ${rows.map(s => `
             <tr>
               <td>
                 <b>${esc(s.sellerName)}</b>
-                ${s.active===false
+                ${s.active === false
                   ? '<br><small class="muted">Inactive</small>'
                   : ''}
               </td>
+
               <td>${money(s.personalSales)}</td>
               <td>${num(s.rate).toFixed(2)}%</td>
               <td><b>${money(s.commission)}</b></td>
+
               <td>
-                <button
-                  onclick="window.printSellerCommission('${esc(s.sellerId)}')">
-                  PDF
-                </button>
+                <div class="pdf-actions">
+
+                  <button
+                    data-action="download-commission"
+                    data-id="${esc(s.sellerId)}">
+                    Download PDF
+                  </button>
+
+                  <button class="share-pdf"
+                    data-action="share-commission"
+                    data-id="${esc(s.sellerId)}">
+                    Share PDF
+                  </button>
+
+                </div>
               </td>
             </tr>
           `).join("")}
         </tbody>
       </table>
     `
-    : '<p class="muted">No seller records for this month.</p>';
+    : '<p class="muted">No seller records.</p>';
 
   $("saveCommission").style.display =
     admin() ? "inline-block" : "none";
 }
 
 
-// ========================================
 // MAIN RENDER
-// ========================================
 
 function render() {
   renderSellers();
 
-  const month = $("reportMonth").value || monthNow();
+  const month = selectedMonth();
   const filter = $("historySeller").value || "";
 
-  const {monthRows,ranking} = getSellerTotals(month);
+  const { monthRows, ranking } = getSellerTotals(month);
 
-  const total = monthRows.reduce(
-    (sum,r)=>sum+num(r.amount),0
-  );
-
-  $("kpiTotal").textContent = money(total);
+  $("kpiTotal").textContent =
+    money(sum(monthRows, "amount"));
 
   $("kpiSellers").textContent =
-    sellers.filter(s=>s.active!==false).length;
+    sellers.filter(s => s.active !== false).length;
 
   $("kpiDays").textContent = monthRows.length;
 
@@ -416,213 +468,227 @@ function render() {
       : "—";
 
   $("sellerRanking").innerHTML = ranking.length
-    ? ranking.map((s,i)=>`
+    ? ranking.map((s, i) => `
       <div class="seller-row">
         <span>
-          <b>${i+1}. ${esc(s.name)}</b>
-          ${s.active?'':'<small class="muted">Inactive</small>'}
+          <b>${i + 1}. ${esc(s.name)}</b>
+          ${s.active ? "" : "<small>Inactive</small>"}
           <br>
-          <small class="muted">${s.days} recorded day(s)</small>
+          <small class="muted">
+            ${s.days} recorded day(s)
+          </small>
         </span>
         <b>${money(s.amount)}</b>
       </div>
     `).join("")
-    : '<p>No sellers yet.</p>';
+    : "<p>No sellers yet.</p>";
 
-  const filtered = records.filter(r=>
-    String(r.date||"").startsWith(month) &&
-    (!filter || r.sellerId===filter)
+  const filtered = monthRows.filter(r =>
+    !filter || r.sellerId === filter
   );
 
   $("dailyHistory").innerHTML = filtered.length
     ? `
       <div style="overflow-x:auto">
+
         <table class="seller-table">
+
           <thead>
             <tr>
               <th>Date</th>
               <th>Seller</th>
               <th>Sales</th>
-              ${admin()?'<th>Actions</th>':''}
+              ${admin() ? "<th>Actions</th>" : ""}
             </tr>
           </thead>
 
           <tbody>
-            ${filtered.map(r=>`
+            ${filtered.map(r => `
               <tr>
                 <td>${esc(r.date)}</td>
-                <td>${esc(r.sellerName||"Unknown")}</td>
+                <td>${esc(r.sellerName || "Unknown")}</td>
                 <td>${money(r.amount)}</td>
 
-                ${admin()?`
+                ${admin() ? `
                   <td>
-                    <button onclick="window.editDaily('${esc(r.id)}')">Edit</button>
-                    <button class="danger" onclick="window.deleteDaily('${esc(r.id)}')">Delete</button>
+                    <button data-action="edit-daily"
+                      data-id="${esc(r.id)}">
+                      Edit
+                    </button>
+
+                    <button class="danger"
+                      data-action="delete-daily"
+                      data-id="${esc(r.id)}">
+                      Delete
+                    </button>
                   </td>
-                `:''}
+                ` : ""}
+
               </tr>
             `).join("")}
           </tbody>
+
         </table>
+
       </div>
     `
-    : '<p class="muted">No daily records for this filter.</p>';
+    : '<p class="muted">No daily records.</p>';
 
-  // Trend chart
   const dayMap = new Map();
 
-  monthRows.forEach(r=>
-    dayMap.set(r.date,(dayMap.get(r.date)||0)+num(r.amount))
+  monthRows.forEach(r =>
+    dayMap.set(
+      r.date,
+      (dayMap.get(r.date) || 0) + num(r.amount)
+    )
   );
 
   const days = [...dayMap.keys()].sort();
 
   if (trendChart) trendChart.destroy();
 
-  trendChart = new Chart($("sellerTrend"),{
-    type:"line",
-    data:{
-      labels:days,
-      datasets:[{
-        label:"Total Seller Sales (AED)",
-        data:days.map(d=>dayMap.get(d)),
-        borderColor:"#b58a45",
-        backgroundColor:"#b58a4522",
-        fill:true,
-        tension:.3
+  trendChart = new Chart($("sellerTrend"), {
+    type: "line",
+    data: {
+      labels: days,
+      datasets: [{
+        label: "Total Seller Sales (AED)",
+        data: days.map(d => dayMap.get(d)),
+        borderColor: "#b58a45",
+        backgroundColor: "#b58a4522",
+        fill: true,
+        tension: 0.3
       }]
     },
-    options:{
-      responsive:true,
-      maintainAspectRatio:false,
-      scales:{y:{beginAtZero:true}}
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: { y: { beginAtZero: true } }
     }
   });
 
-  // Comparison chart
   if (compareChart) compareChart.destroy();
 
-  compareChart = new Chart($("sellerCompare"),{
-    type:"bar",
-    data:{
-      labels:ranking.map(x=>x.name),
-      datasets:[{
-        label:"Sales (AED)",
-        data:ranking.map(x=>x.amount),
-        backgroundColor:"#b58a45"
+  compareChart = new Chart($("sellerCompare"), {
+    type: "bar",
+    data: {
+      labels: ranking.map(s => s.name),
+      datasets: [{
+        label: "Sales (AED)",
+        data: ranking.map(s => s.amount),
+        backgroundColor: "#b58a45"
       }]
     },
-    options:{
-      responsive:true,
-      maintainAspectRatio:false,
-      plugins:{legend:{display:false}},
-      scales:{y:{beginAtZero:true}}
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false }
+      },
+      scales: { y: { beginAtZero: true } }
     }
   });
 
   commissionPreview = buildCommission(month);
+
   renderCommission();
 }
-
-
-// ========================================
 // ADD SELLER
-// ========================================
 
-$("addSeller").onclick = async()=>{
+$("addSeller").onclick = async () => {
   if (!admin()) return alert("Admin access required.");
 
   const name = $("sellerName").value.trim();
 
   if (!name) return alert("Enter seller name.");
 
-  if (sellers.some(s=>
-    s.active!==false &&
-    String(s.name).toLowerCase()===name.toLowerCase()
+  if (sellers.some(s =>
+    s.active !== false &&
+    String(s.name).toLowerCase() === name.toLowerCase()
   )) {
     return alert("Seller already exists.");
   }
 
   try {
-    await addDoc(collection(db,"staffMembers"),{
+    await addDoc(collection(db, "staffMembers"), {
       name,
-      active:true,
-      createdAt:new Date().toISOString()
+      active: true,
+      createdAt: new Date().toISOString()
     });
 
-    $("sellerName").value="";
+    $("sellerName").value = "";
+
     await load();
 
-  } catch(e) {
-    alert("Could not add seller: "+e.message);
+  } catch (e) {
+    alert("Could not add seller: " + e.message);
   }
 };
 
 
-// ========================================
 // EDIT SELLER
-// ========================================
 
-window.editSeller = async id=>{
+async function editSeller(id) {
   if (!admin()) return;
 
-  const s = sellers.find(x=>x.id===id);
+  const s = sellers.find(x => x.id === id);
+
   if (!s) return;
 
-  const name = prompt("Seller name:",s.name||"");
+  const name = prompt("Seller name:", s.name || "");
 
-  if (name===null) return;
-  if (!name.trim()) return alert("Name cannot be empty.");
+  if (name === null) return;
+
+  if (!name.trim()) {
+    return alert("Name cannot be empty.");
+  }
 
   try {
-    await updateDoc(doc(db,"staffMembers",id),{
-      name:name.trim(),
-      updatedAt:new Date().toISOString()
+    await updateDoc(doc(db, "staffMembers", id), {
+      name: name.trim(),
+      updatedAt: new Date().toISOString()
     });
 
     await load();
 
-  } catch(e) {
+  } catch (e) {
     alert(e.message);
   }
-};
+}
 
 
-// ========================================
 // ACTIVATE / DEACTIVATE
-// ========================================
 
-window.toggleSeller = async id=>{
+async function toggleSeller(id) {
   if (!admin()) return;
 
-  const s = sellers.find(x=>x.id===id);
+  const s = sellers.find(x => x.id === id);
+
   if (!s) return;
 
-  const active = s.active===false;
+  const active = s.active === false;
 
   if (!confirm(
-    `${active?'Activate':'Deactivate'} ${s.name}? Historical sales will be preserved.`
+    `${active ? "Activate" : "Deactivate"} ${s.name}?`
   )) return;
 
   try {
-    await updateDoc(doc(db,"staffMembers",id),{
+    await updateDoc(doc(db, "staffMembers", id), {
       active,
-      updatedAt:new Date().toISOString()
+      updatedAt: new Date().toISOString()
     });
 
     await load();
 
-  } catch(e) {
+  } catch (e) {
     alert(e.message);
   }
-};
+}
 
 
-// ========================================
 // SAVE DAILY SALES
-// ========================================
 
-$("saveDailySales").onclick = async()=>{
+$("saveDailySales").onclick = async () => {
   if (!admin()) return alert("Admin access required.");
 
   const id = $("dailySeller").value;
@@ -630,784 +696,1525 @@ $("saveDailySales").onclick = async()=>{
   const raw = $("dailySalesAmount").value;
   const amount = Number(raw);
 
-  const seller = sellers.find(s=>
-    s.id===id && s.active!==false
+  const seller = sellers.find(s =>
+    s.id === id && s.active !== false
   );
 
   if (
     !seller ||
-    !date ||
-    raw==="" ||
+    !validDate(date) ||
+    raw === "" ||
     !Number.isFinite(amount) ||
-    amount<0
+    amount < 0
   ) {
     return alert("Select a seller, date and valid amount.");
   }
 
   try {
-    await setDoc(doc(db,"staffDailySales",`${id}_${date}`),{
-      sellerId:id,
-      sellerName:seller.name,
-      date,
-      amount,
-      updatedAt:new Date().toISOString()
-    });
+    await setDoc(
+      doc(db, "staffDailySales", `${id}_${date}`),
+      {
+        sellerId: id,
+        sellerName: seller.name,
+        date,
+        amount,
+        updatedAt: new Date().toISOString()
+      }
+    );
 
-    $("dailySalesAmount").value="";
+    $("dailySalesAmount").value = "";
+
     await load();
 
     alert("Daily sales saved.");
 
-  } catch(e) {
-    alert("Could not save sales: "+e.message);
+  } catch (e) {
+    alert("Could not save sales: " + e.message);
   }
 };
 
 
-// ========================================
 // EDIT DAILY SALES
-// ========================================
 
-window.editDaily = async id=>{
+async function editDaily(id) {
   if (!admin()) return;
 
-  const r = records.find(x=>x.id===id);
+  const r = records.find(x => x.id === id);
+
   if (!r) return;
 
-  const date = prompt("Sales date (YYYY-MM-DD):",r.date||"");
+  const date = prompt(
+    "Sales date (YYYY-MM-DD):",
+    r.date || ""
+  );
 
-  if (date===null) return;
+  if (date === null) return;
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return alert("Invalid date format.");
+  if (!validDate(date)) {
+    return alert("Invalid date.");
   }
 
-  const val = prompt("Total sales amount (AED):",String(r.amount??0));
+  const val = prompt(
+    "Total sales amount (AED):",
+    String(r.amount ?? 0)
+  );
 
-  if (val===null) return;
+  if (val === null) return;
 
   const amount = Number(val);
 
-  if (!Number.isFinite(amount)||amount<0) {
+  if (
+    !val.trim() ||
+    !Number.isFinite(amount) ||
+    amount < 0
+  ) {
     return alert("Invalid amount.");
+  }
+
+  if (!r.sellerId) {
+    return alert("This record has no seller ID.");
   }
 
   const newId = `${r.sellerId}_${date}`;
 
-  try {
-    if (newId!==id) {
-      await deleteDoc(doc(db,"staffDailySales",id));
-    }
-
-    const {id:oldId,...data} = r;
-
-    await setDoc(doc(db,"staffDailySales",newId),{
-      ...data,
-      date,
-      amount,
-      updatedAt:new Date().toISOString()
-    });
-
-    await load();
-
-  } catch(e) {
-    alert("Could not edit record: "+e.message);
-  }
-};
-
-
-// ========================================
-// DELETE DAILY SALES
-// ========================================
-
-window.deleteDaily = async id=>{
-  if (!admin()) return;
-
-  const r = records.find(x=>x.id===id);
-
   if (
-    !r ||
-    !confirm(`Delete ${r.sellerName||"seller"} sales for ${r.date}?`)
+    newId !== id &&
+    records.some(x => x.id === newId) &&
+    !confirm("A record already exists on this date. Replace it?")
   ) return;
 
   try {
-    await deleteDoc(doc(db,"staffDailySales",id));
-    await load();
+    const { id: oldId, ...data } = r;
 
-  } catch(e) {
-    alert(e.message);
-  }
-};
+    const batch = writeBatch(db);
 
-
-// ========================================
-// SAVE MONTHLY COMMISSION SNAPSHOT
-// ========================================
-
-$("saveCommission").onclick = async()=>{
-  if (!admin()) return alert("Admin access required.");
-
-  const month = $("reportMonth").value || monthNow();
-  const rows = buildCommission(month);
-  const storeTotal = getStoreMonthlySales(month);
-  const rate = getCommissionRate(storeTotal);
-
-  const existing = await getDoc(
-    doc(db,"sellerCommissionReports",month)
-  );
-
-  if (existing.exists()) {
-    if (!confirm(
-      `A commission report for ${month} already exists. Update it with current sales data?`
-    )) return;
-  } else {
-    if (!confirm(
-      `Save commission report for ${month}?`
-    )) return;
-  }
-
-  try {
-    const now = new Date().toISOString();
-
-    await setDoc(
-      doc(db,"sellerCommissionReports",month),
+    batch.set(
+      doc(db, "staffDailySales", newId),
       {
-        month,
-        storeTotal,
-        rate,
-        sellers:rows,
-        savedAt:now,
-        updatedAt:now
+        ...data,
+        date,
+        amount,
+        updatedAt: new Date().toISOString()
       }
     );
 
-    commissionReport = {
+    if (newId !== id) {
+      batch.delete(doc(db, "staffDailySales", id));
+    }
+
+    await batch.commit();
+
+    await load();
+
+  } catch (e) {
+    alert("Could not edit record: " + e.message);
+  }
+}
+
+
+// DELETE DAILY SALES
+
+async function deleteDaily(id) {
+  if (!admin()) return;
+
+  const r = records.find(x => x.id === id);
+
+  if (
+    !r ||
+    !confirm(
+      `Delete ${r.sellerName || "seller"} sales for ${r.date}?`
+    )
+  ) return;
+
+  try {
+    await deleteDoc(doc(db, "staffDailySales", id));
+
+    await load();
+
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+
+// SAVE MONTHLY COMMISSION
+
+$("saveCommission").onclick = async () => {
+  if (!admin()) return alert("Admin access required.");
+
+  if (!loaded || monthPending) {
+    return alert("Please wait until data has loaded.");
+  }
+
+  const month = selectedMonth();
+  const button = $("saveCommission");
+
+  button.disabled = true;
+
+  try {
+    await load();
+
+    if (selectedMonth() !== month) {
+      return alert("Month changed. Please try again.");
+    }
+
+    if (!confirm(
+      commissionReport
+        ? `Update saved commission report for ${month}?`
+        : `Save commission report for ${month}?`
+    )) return;
+
+    const rows = buildCommission(month);
+
+    const storeTotal = getStoreMonthlySales(month);
+
+    const rate = getCommissionRate(storeTotal);
+
+    const dailySales = records
+      .filter(r =>
+        String(r.date || "").startsWith(month)
+      )
+      .map(r => ({
+        sellerId: String(r.sellerId || ""),
+        sellerName: String(r.sellerName || "Unknown"),
+        date: String(r.date || ""),
+        amount: num(r.amount)
+      }));
+
+    const now = new Date().toISOString();
+
+    const report = {
       month,
       storeTotal,
       rate,
-      sellers:rows,
-      savedAt:now,
-      updatedAt:now
+      sellers: rows,
+      dailySales,
+      savedAt: now,
+      updatedAt: now
     };
 
-    render();
-    alert("Monthly commission report saved successfully.");
-
-  } catch(e) {
-    alert("Could not save commission report: "+e.message);
-  }
-};
-
-
-// ========================================
-// REFRESH LIVE PREVIEW
-// ========================================
-
-$("refreshCommission").onclick = ()=>{
-  const month = $("reportMonth").value || monthNow();
-
-  commissionReport = null;
-  commissionPreview = buildCommission(month);
-
-  render();
-};
-
-
-// ========================================
-// PDF HELPERS
-// ========================================
-
-function getDisplayedCommissionRows() {
-  return commissionReport
-    ? commissionReport.sellers || []
-    : commissionPreview;
-}
-
-
-function getSellerDailyRows(sellerId,sellerName,month) {
-  return records
-    .filter(r=>{
-      const sameSeller =
-        r.sellerId === sellerId ||
-        (!r.sellerId && r.sellerName === sellerName);
-
-      return sameSeller &&
-        String(r.date||"").startsWith(month);
-    })
-    .sort((a,b)=>
-      String(a.date||"").localeCompare(String(b.date||""))
+    await setDoc(
+      doc(db, "sellerCommissionReports", month),
+      report
     );
+
+    if (selectedMonth() === month) {
+      commissionReport = report;
+      render();
+    }
+
+    alert("Monthly report saved successfully.");
+
+  } catch (e) {
+    alert("Could not save commission: " + e.message);
+
+  } finally {
+    button.disabled = false;
+  }
+};
+
+
+// REFRESH COMMISSION
+
+$("refreshCommission").onclick = async () => {
+  if (monthPending) return;
+
+  const button = $("refreshCommission");
+
+  button.disabled = true;
+
+  try {
+    await load();
+
+    commissionReport = null;
+
+    render();
+
+  } catch (e) {
+    alert(e.message);
+
+  } finally {
+    button.disabled = false;
+  }
+};
+
+
+// DAILY RECORDS
+
+function getDailyRows(
+  sellerId,
+  sellerName,
+  month,
+  source = records
+) {
+  return source.filter(r =>
+    (
+      r.sellerId === sellerId ||
+      (!r.sellerId && r.sellerName === sellerName)
+    ) &&
+    String(r.date || "").startsWith(month)
+  ).sort((a, b) =>
+    String(a.date || "").localeCompare(String(b.date || ""))
+  );
 }
 
 
-// ========================================
-// PDF DAILY SALES CHART
-// ========================================
+// PDF DESIGN
 
-function makeDailyChart(rows,title) {
-  const data = [...rows].sort((a,b)=>
-    String(a.date).localeCompare(String(b.date))
-  );
+const P = {
+  gold: "#876633",
+  line: "#e9dcc3",
+  cream: "#faf6ed",
+  text: "#443a2d",
+  muted: "#82766a",
+  accent: "#b58a45"
+};
 
-  if (!data.length) {
-    return `<p class="muted">No daily sales data available.</p>`;
+const PAGE = {
+  w: 210,
+  h: 297,
+  left: 14,
+  right: 196,
+  bottom: 280,
+  content: 182
+};
+
+const cleanName = v =>
+  String(v || "Seller")
+    .replace(/[^\p{L}\p{N}._-]+/gu, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 70) || "Seller";
+
+const fullDate = () =>
+  new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dubai",
+    dateStyle: "medium",
+    timeStyle: "short"
+  }).format(new Date());
+
+
+function reportMonthLabel(month) {
+  if (!/^\d{4}-\d{2}$/.test(month)) return month;
+
+  return new Date(month + "-01T12:00:00Z")
+    .toLocaleDateString("en-GB", {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC"
+    });
+}
+
+
+function newPdf(title, month) {
+  if (!window.jspdf?.jsPDF) {
+    throw Error("PDF library did not load. Reload the page.");
   }
 
-  const width = 900;
-  const height = 320;
-  const left = 75;
-  const right = 30;
-  const top = 35;
-  const bottom = 65;
-
-  const max = Math.max(...data.map(x=>num(x.amount)),1);
-  const plotWidth = width-left-right;
-  const plotHeight = height-top-bottom;
-
-  const points = data.map((r,i)=>{
-    const x = data.length===1
-      ? left+plotWidth/2
-      : left+(i/(data.length-1))*plotWidth;
-
-    const y = top+plotHeight-
-      (num(r.amount)/max)*plotHeight;
-
-    return {x,y,r};
+  const pdf = new window.jspdf.jsPDF({
+    orientation: "portrait",
+    unit: "mm",
+    format: "a4",
+    compress: true
   });
 
-  const polyline = points
-    .map(p=>`${p.x},${p.y}`)
-    .join(" ");
+  pdf.setProperties({
+    title,
+    author: "AL HUDU",
+    subject: "Seller Management"
+  });
 
-  const circles = points.map(p=>`
-    <circle cx="${p.x}" cy="${p.y}" r="5" fill="#a77d3d"/>
-    <title>${esc(p.r.date)}: ${money(p.r.amount)}</title>
-  `).join("");
+  const out = {
+    pdf,
+    title,
+    month,
+    y: 0
+  };
 
-  const labels = points.map(p=>`
-    <text x="${p.x}" y="${height-25}"
-      text-anchor="middle" font-size="12" fill="#75664f">
-      ${esc(String(p.r.date).slice(8))}
-    </text>
-  `).join("");
+  header(out);
 
-  const grid = [0,1,2,3,4].map(i=>{
-    const y = top+(plotHeight/4)*i;
-
-    return `
-      <line x1="${left}" y1="${y}"
-        x2="${width-right}" y2="${y}"
-        stroke="#eee5d7"/>
-
-      <text x="${left-10}" y="${y+4}"
-        text-anchor="end" font-size="12" fill="#88775e">
-        ${Math.round(max*(4-i)/4).toLocaleString()}
-      </text>
-    `;
-  }).join("");
-
-  return `
-    <div class="chart-box">
-      <h3>${esc(title)}</h3>
-      <svg viewBox="0 0 ${width} ${height}"
-        width="100%" xmlns="http://www.w3.org/2000/svg">
-        ${grid}
-        <polyline points="${polyline}"
-          fill="none"
-          stroke="#a77d3d"
-          stroke-width="4"
-          stroke-linecap="round"
-          stroke-linejoin="round"/>
-        ${circles}
-        ${labels}
-      </svg>
-    </div>
-  `;
+  return out;
 }
 
 
-// ========================================
-// PDF DAILY SALES TABLE
-// ========================================
+function font(pdf, size = 10, color = P.text, bold = false) {
+  pdf.setFont("helvetica", bold ? "bold" : "normal");
+  pdf.setFontSize(size);
+  pdf.setTextColor(color);
+}
 
-function dailySalesTable(rows) {
-  if (!rows.length) {
-    return `<p class="muted">No daily sales recorded.</p>`;
+
+function header(out) {
+  const d = out.pdf;
+
+  d.setFillColor(P.cream);
+  d.rect(0, 0, 210, 31, "F");
+
+  font(d, 22, P.gold, true);
+  d.text("AL HUDU", 14, 14);
+
+  font(d, 9, P.muted);
+  d.text("ACCOUNTING & MANAGEMENT", 14, 21);
+
+  font(d, 10, P.gold, true);
+  d.text(
+    reportMonthLabel(out.month),
+    196,
+    15,
+    { align: "right" }
+  );
+
+  d.setDrawColor(P.line);
+  d.line(14, 31, 196, 31);
+
+  out.y = 40;
+}
+
+
+function addPage(out) {
+  out.pdf.addPage();
+  header(out);
+}
+
+
+function ensure(out, height) {
+  if (out.y + height > PAGE.bottom) {
+    addPage(out);
+  }
+}
+
+
+function heading(out, title, caption = "") {
+  const d = out.pdf;
+
+  ensure(out, 18);
+
+  font(d, 19, P.gold, true);
+
+  const lines = d.splitTextToSize(
+    String(title),
+    PAGE.content
+  ).slice(0, 3);
+
+  d.text(lines, 14, out.y + 5);
+
+  out.y += lines.length * 7 + 3;
+
+  if (caption) {
+    font(d, 9, P.muted);
+
+    const notes = d.splitTextToSize(
+      caption,
+      PAGE.content
+    );
+
+    d.text(notes, 14, out.y + 2);
+
+    out.y += notes.length * 4 + 4;
+  }
+}
+
+
+function section(out, title) {
+  ensure(out, 12);
+
+  font(out.pdf, 12, P.gold, true);
+
+  out.pdf.text(title, 14, out.y + 4);
+
+  out.y += 9;
+}
+
+
+function cards(out, items) {
+  const d = out.pdf;
+  const w = 89;
+  const h = 18;
+
+  for (let i = 0; i < items.length; i += 2) {
+    ensure(out, h + 3);
+
+    items.slice(i, i + 2).forEach(([label, value], j) => {
+      const x = 14 + j * 93;
+
+      d.setFillColor(P.cream);
+      d.setDrawColor(P.line);
+
+      d.roundedRect(
+        x, out.y, w, h, 2, 2, "FD"
+      );
+
+      font(d, 8, P.muted);
+
+      d.text(String(label), x + 4, out.y + 5);
+
+      font(d, 12, P.gold, true);
+
+      if (d.getTextWidth(String(value)) > w - 8) {
+        d.setFontSize(9);
+      }
+
+      d.text(
+        String(value),
+        x + 4,
+        out.y + 12,
+        { maxWidth: w - 8 }
+      );
+    });
+
+    out.y += h + 3;
   }
 
-  return `
-    <table>
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Day</th>
-          <th>Sales Amount</th>
-        </tr>
-      </thead>
-
-      <tbody>
-        ${rows.map(r=>`
-          <tr>
-            <td>${esc(r.date)}</td>
-            <td>${new Date(r.date+"T12:00:00").toLocaleDateString(
-              "en-US",{weekday:"long"}
-            )}</td>
-            <td class="amount">${money(r.amount)}</td>
-          </tr>
-        `).join("")}
-      </tbody>
-
-      <tfoot>
-        <tr>
-          <th colspan="2">Total Daily Sales</th>
-          <th class="amount">
-            ${money(rows.reduce((sum,r)=>sum+num(r.amount),0))}
-          </th>
-        </tr>
-      </tfoot>
-    </table>
-  `;
+  out.y += 2;
 }
 
 
-// ========================================
-// PRINT DOCUMENT
-// ========================================
+function highlight(out, label, value) {
+  ensure(out, 22);
 
-function printDocument(title,content) {
-  const w = window.open("","_blank");
+  const d = out.pdf;
 
-  if (!w) {
-    alert("Please allow pop-ups to print PDF reports.");
+  d.setFillColor(P.cream);
+  d.setDrawColor(P.accent);
+
+  d.roundedRect(
+    14, out.y, 182, 18, 2, 2, "FD"
+  );
+
+  font(d, 9, P.gold, true);
+
+  d.text(label, 20, out.y + 10);
+
+  font(d, 16, P.gold, true);
+
+  d.text(value, 190, out.y + 11, {
+    align: "right"
+  });
+
+  out.y += 23;
+}
+
+
+function note(out, text) {
+  const d = out.pdf;
+
+  font(d, 8, P.muted);
+
+  const lines = d.splitTextToSize(
+    String(text),
+    PAGE.content
+  );
+
+  ensure(out, lines.length * 4 + 4);
+
+  font(d, 8, P.muted);
+
+  d.text(lines, 14, out.y + 3);
+
+  out.y += lines.length * 4 + 4;
+}
+
+
+// DAILY SALES GRAPH
+
+function dailyChart(out, rows, title = "Daily Sales Chart") {
+  const map = new Map();
+
+  rows.forEach(r =>
+    map.set(
+      r.date,
+      (map.get(r.date) || 0) + num(r.amount)
+    )
+  );
+
+  const data = [...map]
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([date, amount]) => ({ date, amount }));
+
+  if (!data.length) {
+    note(out, "No daily sales data available.");
     return;
   }
 
-  w.document.open();
+  ensure(out, 59);
 
-  w.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="UTF-8">
-      <title>${esc(title)}</title>
+  const d = out.pdf;
+  const x = 14;
+  const y = out.y;
+  const w = 182;
+  const h = 55;
 
-      <style>
-        *{box-sizing:border-box}
+  d.setDrawColor(P.line);
 
-        body{
-          font-family:Arial,sans-serif;
-          padding:35px;
-          color:#443a2d;
-          background:#fff;
-        }
+  d.roundedRect(x, y, w, h, 2, 2, "S");
 
-        .header{
-          text-align:center;
-          border-bottom:2px solid #c4a16a;
-          padding-bottom:18px;
-          margin-bottom:25px;
-        }
+  font(d, 10, P.gold, true);
 
-        .header h1{
-          color:#876633;
-          letter-spacing:5px;
-          font-size:30px;
-        }
+  d.text(title, x + 4, y + 6);
 
-        .header p{
-          color:#998b77;
-          letter-spacing:1px;
-        }
+  const l = x + 25;
+  const r = x + w - 7;
+  const t = y + 12;
+  const b = y + h - 9;
 
-        h2,h3{color:#876633}
+  const max = Math.max(
+    1,
+    ...data.map(a => a.amount)
+  );
 
-        .summary{
-          background:#faf6ed;
-          border:1px solid #e9dcc3;
-          padding:18px;
-          border-radius:10px;
-          margin-bottom:25px;
-        }
+  for (let i = 0; i <= 4; i++) {
+    const yy = b - (b - t) * i / 4;
 
-        .summary-grid{
-          display:grid;
-          grid-template-columns:repeat(2,1fr);
-          gap:12px;
-        }
+    d.setDrawColor(P.line);
+    d.setLineWidth(0.15);
+    d.line(l, yy, r, yy);
 
-        .summary-item{
-          border-bottom:1px solid #e9dcc3;
-          padding:8px;
-        }
+    font(d, 6.5, P.muted);
 
-        .summary-item span{
-          display:block;
-          font-size:12px;
-          color:#998b77;
-        }
+    d.text(
+      Math.round(max * i / 4).toLocaleString("en-US"),
+      l - 2,
+      yy + 1,
+      { align: "right" }
+    );
+  }
 
-        .summary-item b{
-          font-size:17px;
-          color:#72542d;
-        }
+  const points = data.map((a, i) => ({
+    x: data.length === 1
+      ? (l + r) / 2
+      : l + (r - l) * i / (data.length - 1),
 
-        .final-commission{
-          margin:25px 0;
-          padding:20px;
-          text-align:center;
-          background:#faf6ed;
-          border:1px solid #d8c39f;
-          border-radius:10px;
-          color:#876633;
-          font-size:23px;
-          font-weight:bold;
-        }
+    y: b - (b - t) * a.amount / max,
 
-        table{
-          width:100%;
-          border-collapse:collapse;
-          margin-top:18px;
-          font-size:13px;
-        }
+    date: a.date
+  }));
 
-        th,td{
-          padding:11px 9px;
-          border-bottom:1px solid #e9dcc3;
-          text-align:left;
-        }
+  d.setDrawColor(P.accent);
 
-        th{
-          background:#faf6ed;
-          color:#876633;
-        }
+  d.setLineWidth(0.55);
 
-        tfoot th{background:#f4ecdd}
+  points.forEach((p, i) => {
+    if (i) {
+      d.line(
+        points[i - 1].x,
+        points[i - 1].y,
+        p.x,
+        p.y
+      );
+    }
+  });
 
-        .amount{
-          color:#876633;
-          font-weight:bold;
-        }
+  const interval = Math.max(
+    1, Math.ceil(points.length / 15)
+  );
 
-        .chart-box{
-          border:1px solid #eee5d7;
-          border-radius:10px;
-          padding:15px;
-          margin:25px 0;
-          page-break-inside:avoid;
-          break-inside:avoid;
-        }
+  points.forEach((p, i) => {
+    d.setFillColor(P.accent);
 
-        .chart-box svg{
-          display:block;
-          width:100%;
-          height:auto;
-        }
+    d.circle(p.x, p.y, 0.8, "F");
 
-        .section-title{
-          border-bottom:1px solid #e9dcc3;
-          padding-bottom:10px;
-          margin-top:30px;
-        }
+    if (i % interval === 0 || i === points.length - 1) {
+      font(d, 6.5, P.muted);
 
-        .muted{color:#999}
+      d.text(
+        String(p.date).slice(8),
+        p.x,
+        b + 4,
+        { align: "center" }
+      );
+    }
+  });
 
-        .footer{
-          margin-top:45px;
-          padding-top:15px;
-          border-top:1px solid #eee5d7;
-          text-align:center;
-          color:#999;
-          font-size:11px;
-        }
-
-        .seller-page{
-          page-break-before:always;
-          break-before:page;
-        }
-
-        @page{
-          size:A4;
-          margin:14mm;
-        }
-
-        @media print{
-          body{padding:0}
-          .chart-box,table,.summary{
-            break-inside:avoid;
-          }
-        }
-      </style>
-    </head>
-
-    <body>
-      <div class="header">
-        <h1>AL HUDU</h1>
-        <p>SELLER PERFORMANCE & COMMISSION REPORT</p>
-      </div>
-
-      ${content}
-
-      <div class="footer">
-        AL HUDU · Abu Dhabi - Shamkhah
-        <br>
-        Generated: ${new Date().toLocaleString()}
-      </div>
-
-      <script>
-        window.onload=function(){
-          setTimeout(function(){
-            window.print();
-          },700);
-        };
-      <\/script>
-    </body>
-    </html>
-  `);
-
-  w.document.close();
+  out.y += h + 5;
 }
 
 
-// ========================================
-// INDIVIDUAL SELLER PDF
-// ========================================
+// PDF TABLE
 
-window.printSellerCommission = id=>{
-  const month = $("reportMonth").value || monthNow();
-  const rows = getDisplayedCommissionRows();
+function table(out, columns, rows, totalRow = null) {
+  const d = out.pdf;
 
-  const s = rows.find(x=>x.sellerId===id);
+  const totalWidth = columns.reduce(
+    (n, c) => n + c.width, 0
+  );
 
-  if (!s) {
-    return alert("Seller report not found.");
+  const widths = columns.map(c =>
+    PAGE.content * c.width / totalWidth
+  );
+
+  function headerRow() {
+    d.setFillColor(P.cream);
+    d.rect(14, out.y, PAGE.content, 8, "F");
+
+    let x = 14;
+
+    columns.forEach((c, i) => {
+      font(d, 8, P.gold, true);
+
+      d.text(
+        c.text,
+        c.right ? x + widths[i] - 2 : x + 2,
+        out.y + 5,
+        {
+          align: c.right ? "right" : "left",
+          maxWidth: widths[i] - 4
+        }
+      );
+
+      x += widths[i];
+    });
+
+    out.y += 8;
   }
 
-  const storeTotal = commissionReport
-    ? num(commissionReport.storeTotal)
-    : getStoreMonthlySales(month);
+  ensure(out, 16);
 
-  const dailyRows = getSellerDailyRows(
+  headerRow();
+
+  function drawRow(row, strong = false) {
+    font(d, 8, P.text, strong);
+
+    const lines = columns.map((c, i) =>
+      d.splitTextToSize(
+        String(row[i] ?? ""),
+        widths[i] - 4
+      )
+    );
+
+    const h = Math.max(
+      7,
+      ...lines.map(v => v.length * 3.5 + 3)
+    );
+
+    if (out.y + h > PAGE.bottom) {
+      addPage(out);
+      headerRow();
+    }
+
+    if (strong) {
+      d.setFillColor(P.cream);
+      d.rect(14, out.y, PAGE.content, h, "F");
+    }
+
+    let x = 14;
+
+    columns.forEach((c, i) => {
+      font(d, 8, strong ? P.gold : P.text, strong);
+
+      d.text(
+        lines[i],
+        c.right ? x + widths[i] - 2 : x + 2,
+        out.y + 4,
+        {
+          align: c.right ? "right" : "left"
+        }
+      );
+
+      x += widths[i];
+    });
+
+    d.setDrawColor(P.line);
+
+    d.setLineWidth(0.15);
+
+    d.line(
+      14, out.y + h,
+      196, out.y + h
+    );
+
+    out.y += h;
+  }
+
+  rows.forEach(r => drawRow(r));
+
+  if (totalRow) drawRow(totalRow, true);
+
+  out.y += 4;
+}
+
+
+function dailyTable(out, rows) {
+  section(out, "Daily Sales Details");
+
+  if (!rows.length) {
+    note(out, "No daily sales recorded.");
+    return;
+  }
+
+  table(
+    out,
+    [
+      { text: "Date", width: 47 },
+      { text: "Day", width: 57 },
+      { text: "Sales Amount", width: 78, right: true }
+    ],
+    rows.map(r => [
+      r.date,
+
+      validDate(r.date)
+        ? new Date(r.date + "T12:00:00Z")
+            .toLocaleDateString("en-US", {
+              weekday: "long",
+              timeZone: "UTC"
+            })
+        : "",
+
+      money(r.amount)
+    ]),
+    [
+      "Total Daily Sales",
+      "",
+      money(sum(rows, "amount"))
+    ]
+  );
+}
+// COMMISSION PDF DATA
+
+function commissionContext() {
+  if (!loaded || monthPending) {
+    throw Error("Please wait until data has loaded.");
+  }
+
+  const month = selectedMonth();
+
+  const saved = commissionReport;
+
+  return {
+    month,
+
+    rows: getDisplayedCommissionRows(),
+
+    storeTotal: saved
+      ? num(saved.storeTotal)
+      : getStoreMonthlySales(month),
+
+    rate: saved
+      ? num(saved.rate)
+      : getCommissionRate(getStoreMonthlySales(month)),
+
+    dailySource:
+      saved && Array.isArray(saved.dailySales)
+        ? saved.dailySales
+        : records,
+
+    saved: !!saved,
+
+    legacy: !!saved && !Array.isArray(saved.dailySales)
+  };
+}
+
+
+// INDIVIDUAL SELLER PDF PAGE
+
+function sellerCommissionPage(out, s, ctx) {
+  heading(
+    out,
+    s.sellerName,
+    ctx.saved
+      ? "Saved Monthly Commission Report"
+      : "Monthly Commission Preview"
+  );
+
+  const rows = getDailyRows(
     s.sellerId,
     s.sellerName,
+    ctx.month,
+    ctx.dailySource
+  );
+
+  cards(out, [
+    [
+      "Report Month",
+      reportMonthLabel(ctx.month)
+    ],
+
+    [
+      "Store Monthly Sales",
+      money(ctx.storeTotal)
+    ],
+
+    [
+      "Personal Sales",
+      money(s.personalSales)
+    ],
+
+    [
+      "Commission Rate",
+      num(s.rate).toFixed(2) + "%"
+    ],
+
+    [
+      "Recorded Sales Days",
+      String(s.days ?? rows.length)
+    ],
+
+    [
+      "Daily Sales Total",
+      money(sum(rows, "amount"))
+    ]
+  ]);
+
+  highlight(
+    out,
+    "FINAL COMMISSION",
+    money(s.commission)
+  );
+
+  if (ctx.legacy) {
+    note(
+      out,
+      "This older saved report contains saved commission amounts. Daily details reflect current recorded sales."
+    );
+  }
+
+  dailyChart(out, rows);
+
+  dailyTable(out, rows);
+}
+
+
+// FINALIZE PDF
+
+function finish(out, filename) {
+  const d = out.pdf;
+
+  const pages = d.getNumberOfPages();
+
+  const stamp = fullDate();
+
+  for (let i = 1; i <= pages; i++) {
+    d.setPage(i);
+
+    d.setDrawColor(P.line);
+
+    d.line(14, 283, 196, 283);
+
+    font(d, 7, P.muted);
+
+    d.text(
+      "AL HUDU | Abu Dhabi - Shamkhah",
+      14,
+      287
+    );
+
+    d.text(
+      "Generated: " + stamp,
+      14,
+      291
+    );
+
+    d.text(
+      `Page ${i} / ${pages}`,
+      196,
+      291,
+      { align: "right" }
+    );
+  }
+
+  return {
+    blob: d.output("blob"),
+    filename
+  };
+}
+
+
+// INDIVIDUAL COMMISSION PDF
+
+function individualCommissionPdf(id) {
+  const ctx = commissionContext();
+
+  const s = ctx.rows.find(x =>
+    String(x.sellerId) === String(id)
+  );
+
+  if (!s) {
+    throw Error("Seller report not found.");
+  }
+
+  const out = newPdf(
+    `AL HUDU Commission - ${s.sellerName} - ${ctx.month}`,
+    ctx.month
+  );
+
+  sellerCommissionPage(out, s, ctx);
+
+  return finish(
+    out,
+    `ALHUDU_Commission_${cleanName(s.sellerName)}_${ctx.month}.pdf`
+  );
+}
+
+
+// ALL SELLERS COMMISSION PDF
+
+function allCommissionPdf() {
+  const ctx = commissionContext();
+
+  if (!ctx.rows.length) {
+    throw Error("No commission records available.");
+  }
+
+  const out = newPdf(
+    `AL HUDU All Sellers Commission - ${ctx.month}`,
+    ctx.month
+  );
+
+  heading(
+    out,
+    "Monthly Commission",
+    ctx.saved
+      ? "Saved Monthly Report"
+      : "Commission Preview"
+  );
+
+  cards(out, [
+    [
+      "Report Month",
+      reportMonthLabel(ctx.month)
+    ],
+
+    [
+      "Store Sales",
+      money(ctx.storeTotal)
+    ],
+
+    [
+      "Commission Rate",
+      ctx.rate.toFixed(2) + "%"
+    ],
+
+    [
+      "Total Commission",
+      money(sum(ctx.rows, "commission"))
+    ]
+  ]);
+
+  section(out, "Seller Commission Summary");
+
+  table(
+    out,
+    [
+      {
+        text: "Seller",
+        width: 54
+      },
+      {
+        text: "Personal Sales",
+        width: 48,
+        right: true
+      },
+      {
+        text: "Rate",
+        width: 25,
+        right: true
+      },
+      {
+        text: "Commission",
+        width: 55,
+        right: true
+      }
+    ],
+
+    ctx.rows.map(s => [
+      s.sellerName,
+      money(s.personalSales),
+      num(s.rate).toFixed(2) + "%",
+      money(s.commission)
+    ]),
+
+    [
+      "Total",
+      money(sum(ctx.rows, "personalSales")),
+      "",
+      money(sum(ctx.rows, "commission"))
+    ]
+  );
+
+  ctx.rows.forEach(s => {
+    addPage(out);
+
+    sellerCommissionPage(out, s, ctx);
+  });
+
+  return finish(
+    out,
+    `ALHUDU_All_Sellers_Commission_${ctx.month}.pdf`
+  );
+}
+
+
+// SELLER COMPARISON GRAPH
+
+function comparisonChart(out, ranking) {
+  if (!ranking.length) {
+    note(out, "No seller sales records.");
+    return;
+  }
+
+  const d = out.pdf;
+
+  const max = Math.max(
+    1,
+    ...ranking.map(r => num(r.amount))
+  );
+
+  section(out, "Seller Comparison");
+
+  ranking.forEach(r => {
+    ensure(out, 10);
+
+    font(d, 8, P.text);
+
+    const label = d.splitTextToSize(
+      String(r.name),
+      48
+    )[0];
+
+    d.text(label, 14, out.y + 4);
+
+    d.setFillColor(P.cream);
+
+    d.rect(64, out.y, 84, 5, "F");
+
+    d.setFillColor(P.accent);
+
+    d.rect(
+      64,
+      out.y,
+      84 * Math.max(0, num(r.amount)) / max,
+      5,
+      "F"
+    );
+
+    font(d, 8, P.gold, true);
+
+    d.text(
+      money(r.amount),
+      196,
+      out.y + 4,
+      { align: "right" }
+    );
+
+    out.y += 9;
+  });
+
+  out.y += 3;
+}
+
+
+// MONTHLY SALES PDF
+
+function salesPdf() {
+  if (!loaded || monthPending) {
+    throw Error("Please wait until data has loaded.");
+  }
+
+  const month = selectedMonth();
+
+  const filter = $("historySeller").value;
+
+  const {
+    monthRows,
+    ranking
+  } = getSellerTotals(month);
+
+  const selected = ranking.find(
+    s => s.id === filter
+  );
+
+  if (filter && !selected) {
+    throw Error("Selected seller not found.");
+  }
+
+  const out = newPdf(
+    `AL HUDU Sales Report - ${month}`,
     month
   );
 
-  const dailyTotal = dailyRows.reduce(
-    (sum,r)=>sum+num(r.amount),0
-  );
-
-  const content = `
-    <h2>${esc(s.sellerName)}</h2>
-
-    <div class="summary">
-      <div class="summary-grid">
-
-        <div class="summary-item">
-          <span>Report Month</span>
-          <b>${esc(month)}</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Store Monthly Sales</span>
-          <b>${money(storeTotal)}</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Personal Sales</span>
-          <b>${money(s.personalSales)}</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Commission Rate</span>
-          <b>${num(s.rate).toFixed(2)}%</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Recorded Sales Days</span>
-          <b>${dailyRows.length}</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Daily Sales Total</span>
-          <b>${money(dailyTotal)}</b>
-        </div>
-
-      </div>
-    </div>
-
-    <div class="final-commission">
-      FINAL COMMISSION: ${money(s.commission)}
-    </div>
-
-    <h3 class="section-title">DAILY SALES PERFORMANCE</h3>
-
-    ${makeDailyChart(dailyRows,"Daily Sales Chart")}
-
-    <h3 class="section-title">DAILY SALES DETAILS</h3>
-
-    ${dailySalesTable(dailyRows)}
-  `;
-
-  printDocument(
-    `AL HUDU ${s.sellerName} ${month}`,
-    content
-  );
-};
-
-
-// ========================================
-// ALL SELLERS PDF
-// ========================================
-
-$("printAllCommission").onclick = ()=>{
-  const month = $("reportMonth").value || monthNow();
-  const rows = getDisplayedCommissionRows();
-
-  if (!rows.length) {
-    return alert("No commission records available.");
-  }
-
-  const storeTotal = commissionReport
-    ? num(commissionReport.storeTotal)
-    : getStoreMonthlySales(month);
-
-  const rate = commissionReport
-    ? num(commissionReport.rate)
-    : getCommissionRate(storeTotal);
-
-  const grandTotal = rows.reduce(
-    (sum,s)=>sum+num(s.commission),0
-  );
-
-  const overview = `
-    <div class="summary">
-      <div class="summary-grid">
-
-        <div class="summary-item">
-          <span>Report Month</span>
-          <b>${esc(month)}</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Store Sales</span>
-          <b>${money(storeTotal)}</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Commission Rate</span>
-          <b>${rate.toFixed(2)}%</b>
-        </div>
-
-        <div class="summary-item">
-          <span>Total Seller Commission</span>
-          <b>${money(grandTotal)}</b>
-        </div>
-
-      </div>
-    </div>
-
-    <h3>SELLER COMMISSION SUMMARY</h3>
-
-    <table>
-      <thead>
-        <tr>
-          <th>Seller</th>
-          <th>Personal Sales</th>
-          <th>Rate</th>
-          <th>Commission</th>
-        </tr>
-      </thead>
-
-      <tbody>
-        ${rows.map(s=>`
-          <tr>
-            <td>${esc(s.sellerName)}</td>
-            <td>${money(s.personalSales)}</td>
-            <td>${num(s.rate).toFixed(2)}%</td>
-            <td class="amount">${money(s.commission)}</td>
-          </tr>
-        `).join("")}
-      </tbody>
-    </table>
-  `;
-
-  const individualPages = rows.map(s=>{
-    const dailyRows = getSellerDailyRows(
-      s.sellerId,
-      s.sellerName,
+  if (selected) {
+    const rows = getDailyRows(
+      selected.id,
+      selected.name,
       month
     );
 
-    return `
-      <div class="seller-page">
+    heading(
+      out,
+      selected.name,
+      "Monthly Sales Report"
+    );
 
-        <h2>${esc(s.sellerName)}</h2>
+    cards(out, [
+      [
+        "Report Month",
+        reportMonthLabel(month)
+      ],
 
-        <div class="summary">
-          <div class="summary-grid">
+      [
+        "Personal Sales",
+        money(selected.amount)
+      ],
 
-            <div class="summary-item">
-              <span>Personal Sales</span>
-              <b>${money(s.personalSales)}</b>
-            </div>
+      [
+        "Recorded Sales Days",
+        String(selected.days)
+      ],
 
-            <div class="summary-item">
-              <span>Commission Rate</span>
-              <b>${num(s.rate).toFixed(2)}%</b>
-            </div>
+      [
+        "Daily Sales Average",
+        money(
+          selected.days
+            ? selected.amount / selected.days
+            : 0
+        )
+      ]
+    ]);
 
-            <div class="summary-item">
-              <span>Recorded Days</span>
-              <b>${dailyRows.length}</b>
-            </div>
+    dailyChart(out, rows);
 
-            <div class="summary-item">
-              <span>Commission</span>
-              <b>${money(s.commission)}</b>
-            </div>
+    dailyTable(out, rows);
 
-          </div>
-        </div>
+  } else {
+    heading(
+      out,
+      "Seller Sales Report",
+      "Monthly Sales Overview"
+    );
 
-        ${makeDailyChart(dailyRows,"Daily Sales Chart")}
+    cards(out, [
+      [
+        "Report Month",
+        reportMonthLabel(month)
+      ],
 
-        <h3 class="section-title">DAILY SALES DETAILS</h3>
+      [
+        "Total Seller Sales",
+        money(sum(monthRows, "amount"))
+      ],
 
-        ${dailySalesTable(dailyRows)}
+      [
+        "Active Sellers",
+        String(
+          sellers.filter(s => s.active !== false).length
+        )
+      ],
 
-      </div>
-    `;
-  }).join("");
+      [
+        "Recorded Sales Days",
+        String(monthRows.length)
+      ]
+    ]);
 
-  printDocument(
-    `AL HUDU All Seller Reports ${month}`,
-    overview + individualPages
+    dailyChart(
+      out,
+      monthRows,
+      "Total Daily Sales"
+    );
+
+    comparisonChart(out, ranking);
+
+    section(out, "Seller Ranking");
+
+    table(
+      out,
+      [
+        {
+          text: "Seller",
+          width: 87
+        },
+
+        {
+          text: "Recorded Days",
+          width: 35,
+          right: true
+        },
+
+        {
+          text: "Personal Sales",
+          width: 60,
+          right: true
+        }
+      ],
+
+      ranking.map(s => [
+        s.name,
+        String(s.days),
+        money(s.amount)
+      ]),
+
+      [
+        "Total",
+        "",
+        money(sum(monthRows, "amount"))
+      ]
+    );
+
+    ranking.forEach(s => {
+      addPage(out);
+
+      heading(
+        out,
+        s.name,
+        "Monthly Sales Details"
+      );
+
+      cards(out, [
+        [
+          "Personal Sales",
+          money(s.amount)
+        ],
+
+        [
+          "Recorded Sales Days",
+          String(s.days)
+        ]
+      ]);
+
+      const rows = getDailyRows(
+        s.id,
+        s.name,
+        month
+      );
+
+      dailyChart(out, rows);
+
+      dailyTable(out, rows);
+    });
+  }
+
+  return finish(
+    out,
+    `ALHUDU_Sales_${selected
+      ? cleanName(selected.name)
+      : "All_Sellers"}_${month}.pdf`
+  );
+}
+
+
+// REAL PDF DOWNLOAD
+
+function pdfStatus(message) {
+  $("pdfStatus").textContent = message;
+}
+
+
+function downloadPdf(blob, filename) {
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+
+  a.href = url;
+  a.download = filename;
+  a.style.display = "none";
+
+  document.body.appendChild(a);
+
+  a.click();
+
+  a.remove();
+
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 60000);
+}
+
+
+// SHARE ACTUAL PDF FILE
+
+async function exportPdf(factory, action) {
+  if (exportBusy) return;
+
+  exportBusy = true;
+
+  try {
+    const {
+      blob,
+      filename
+    } = factory();
+
+    if (action === "download") {
+      downloadPdf(blob, filename);
+
+      pdfStatus(
+        "PDF download requested: " + filename
+      );
+
+      return;
+    }
+
+    const file = new File(
+      [blob],
+      filename,
+      {
+        type: "application/pdf"
+      }
+    );
+
+    const shareData = {
+      files: [file]
+    };
+
+    if (
+      typeof navigator.share !== "function" ||
+      typeof navigator.canShare !== "function" ||
+      !navigator.canShare(shareData)
+    ) {
+      pdfStatus(
+        "File sharing unavailable. Download PDF and share from Files."
+      );
+
+      alert(
+        "This browser does not support PDF file sharing. Use Download PDF, then share the file from Files."
+      );
+
+      return;
+    }
+
+    await navigator.share(shareData);
+
+    pdfStatus(
+      "PDF handed to the system share sheet."
+    );
+
+  } catch (e) {
+    if (e.name === "AbortError") {
+      pdfStatus("Sharing cancelled.");
+      return;
+    }
+
+    pdfStatus("PDF export was not completed.");
+
+    alert(
+      "PDF error: " + e.message +
+      "\nIf sharing fails, use Download PDF."
+    );
+
+  } finally {
+    exportBusy = false;
+  }
+}
+
+
+// INDIVIDUAL PDF BUTTONS
+
+$("commissionTable").addEventListener("click", e => {
+  const b = e.target.closest(
+    "button[data-action]"
+  );
+
+  if (!b) return;
+
+  const id = b.dataset.id;
+
+  if (b.dataset.action === "download-commission") {
+    exportPdf(
+      () => individualCommissionPdf(id),
+      "download"
+    );
+  }
+
+  if (b.dataset.action === "share-commission") {
+    exportPdf(
+      () => individualCommissionPdf(id),
+      "share"
+    );
+  }
+});
+
+
+// SELLER MANAGEMENT BUTTONS
+
+$("sellerList").addEventListener("click", e => {
+  const b = e.target.closest(
+    "button[data-action]"
+  );
+
+  if (!b) return;
+
+  if (b.dataset.action === "edit-seller") {
+    editSeller(b.dataset.id);
+  }
+
+  if (b.dataset.action === "toggle-seller") {
+    toggleSeller(b.dataset.id);
+  }
+});
+
+
+// DAILY SALES BUTTONS
+
+$("dailyHistory").addEventListener("click", e => {
+  const b = e.target.closest(
+    "button[data-action]"
+  );
+
+  if (!b) return;
+
+  if (b.dataset.action === "edit-daily") {
+    editDaily(b.dataset.id);
+  }
+
+  if (b.dataset.action === "delete-daily") {
+    deleteDaily(b.dataset.id);
+  }
+});
+
+
+// ALL SELLERS PDF BUTTONS
+
+$("printAllCommission").onclick = () => {
+  exportPdf(
+    allCommissionPdf,
+    "download"
   );
 };
 
 
-// ========================================
-// MONTH CHANGE
-// ========================================
-
-$("reportMonth").onchange = async()=>{
-  await loadCommissionReport();
-  render();
+$("shareAllCommission").onclick = () => {
+  exportPdf(
+    allCommissionPdf,
+    "share"
+  );
 };
+
+
+// SALES REPORT BUTTONS
+
+$("printSellerReport").onclick = () => {
+  exportPdf(
+    salesPdf,
+    "download"
+  );
+};
+
+
+$("shareSellerReport").onclick = () => {
+  exportPdf(
+    salesPdf,
+    "share"
+  );
+};
+
+
+// MONTH CHANGE
+
+$("reportMonth").onchange = async () => {
+  try {
+    await loadCommissionReport();
+
+    render();
+
+  } catch (e) {
+    alert(
+      "Could not load monthly report: " + e.message
+    );
+  }
+};
+
 
 $("historySeller").onchange = render;
 
 
-// ========================================
-// PRINT SALES REPORT
-// ========================================
-
-$("printSellerReport").onclick = ()=>window.print();
-
-
-// ========================================
 // VIEWER MODE
-// ========================================
 
 function applyViewerMode() {
   if (admin()) return;
@@ -1417,27 +2224,27 @@ function applyViewerMode() {
     "dailySeller",
     "dailySalesDate",
     "dailySalesAmount"
-  ].forEach(id=>{
-    $(id).disabled=true;
+  ].forEach(id => {
+    $(id).disabled = true;
   });
 
   [
     "addSeller",
-    "saveDailySales"
-  ].forEach(id=>{
-    $(id).style.display="none";
+    "saveDailySales",
+    "saveCommission"
+  ].forEach(id => {
+    $(id).style.display = "none";
   });
 }
 
 
-// ========================================
-// START
-// ========================================
+// START APPLICATION
 
 $("reportMonth").value = monthNow();
+
 $("dailySalesDate").value = today();
 
-onAuthStateChanged(auth,async user=>{
+onAuthStateChanged(auth, async user => {
   if (!user) {
     location.replace("login.html");
     return;
@@ -1445,10 +2252,14 @@ onAuthStateChanged(auth,async user=>{
 
   try {
     await profile(user);
+
     applyViewerMode();
+
     await load();
 
-  } catch(e) {
-    alert("Seller Management access error: "+e.message);
+  } catch (e) {
+    alert(
+      "Seller Management access error: " + e.message
+    );
   }
 });
